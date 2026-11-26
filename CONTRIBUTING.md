@@ -27,6 +27,15 @@ pip install -e ".[dev]"
 pytest
 ```
 
+The browser tests in `tests/test_ui_browser.py` open the app in a real browser.
+They skip themselves unless Playwright is installed:
+
+```
+pip install -e ".[dev,ui]"
+playwright install chromium
+pytest tests/test_ui_browser.py
+```
+
 Run the app with `meshright` and open http://127.0.0.1:8765.
 
 To build the one-file app for your own computer:
