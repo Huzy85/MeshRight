@@ -1,0 +1,12 @@
+{
+  "name": "meshright",
+  "description": "MeshRight, 3D model checking and repair for printing, as a Claude Code plugin.",
+  "owner": { "name": "MeshRight contributors" },
+  "plugins": [
+    {
+      "name": "meshright",
+      "source": "./",
+      "description": "Check and fix 3D scans and models for 3D printing, on your own computer."
+    }
+  ]
+}

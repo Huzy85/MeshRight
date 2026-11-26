@@ -303,6 +303,13 @@ command against the app file, for example `MeshRight-windows.exe mcp
 is told to. It will not replace an existing file unless it passes
 `overwrite`, and it never replaces the original.
 
+In Claude Code you can install it as a plugin instead (needs
+[uv](https://docs.astral.sh/uv/)):
+
+```
+/plugin install meshright --marketplace Huzy85/MeshRight
+```
+
 ## Troubleshooting
 
 - **The browser does not open.** Go to http://127.0.0.1:8765 yourself.
