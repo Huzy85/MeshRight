@@ -1,0 +1,11 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "meshright",
+  "version": "0.3.1",
+  "description": "Check and fix 3D scans and models for 3D printing, on your own computer: score a file, run Clean up or single actions, export colour scans, read printer settings.",
+  "author": { "name": "MeshRight contributors" },
+  "homepage": "https://github.com/Huzy85/MeshRight",
+  "repository": "https://github.com/Huzy85/MeshRight",
+  "license": "GPL-3.0-or-later",
+  "keywords": ["3d-printing", "mesh-repair", "stl", "3d-scanning", "mcp"]
+}
