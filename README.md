@@ -147,7 +147,8 @@ the app's API. They will get buttons in the browser later.
 - **Scan to print**: one step that removes the scan table, smooths, reduces
   detail, cleans up and makes a closed solid.
 - **Smooth scan** (light, medium or heavy) without shrinking the model, and
-  **Remove base** to cut away the flat table a scan was standing on.
+  **Remove scan table** to cut away the flat table a scan was standing on.
+  A closed model comes out with the cut sealed flat.
 - **Fill curved holes** with a patch that follows the surface, **Repair
   wound** for a broken-off area whose piece is lost, and **Seam polish** for
   rough joins.
@@ -155,8 +156,10 @@ the app's API. They will get buttons in the browser later.
   symmetric and rebuilds the broken side from the good one.
 - **Photo-guided repair**: match four or more points between a photo of the
   intact part and the scan, and missing areas the photo shows are filled.
-- **Even out triangles** (remesh), a **curvature map** and a **deviation map**
-  against another scan.
+  Takes ordinary phone photos (up to about 30 MB).
+- **Even out triangles** (remesh), a **curvature map** and a **repair accuracy
+  map** against another scan. The maps are a view only: a colour scan keeps
+  its own colours in every export.
 - **Molds**: check whether a part can be cast, then make a two or three piece
   mold with a pour hole, air vents, alignment pins, bolt holes and optional
   printable clamps.
