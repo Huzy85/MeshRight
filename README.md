@@ -184,9 +184,7 @@ themselves, and they do not suit organic shapes such as figures.
   convert (10,000 unless you choose another), stands the part square on its
   flat faces, sits it on zero and puts the origin under its middle. Flat areas
   are merged first, which costs no accuracy. If going lower would change the
-  shape, it stops and says so. Export as STL, OBJ or 3MF and import that. In
-  Fusion the convert tool is on the Mesh tab in the Design workspace, under
-  Modify > Convert Mesh.
+  shape, it stops and says so. Export as STL, OBJ or 3MF and import that.
 - **Measure for CAD**: lists the overall size, where each flat face sits, and
   every round hole and shaft with its diameter, centre and depth. Use it as a
   checklist when you redraw the part. Nothing is changed. On a clean model
@@ -196,6 +194,12 @@ themselves, and they do not suit organic shapes such as figures.
   the top, front or side, and saves the outline as DXF or SVG in millimetres.
   Round holes are saved as true circles. Open it in a CAD sketch and extrude.
   If the program asks for units, choose mm.
+
+Tested with FreeCAD 1.1.4 and Bambu Studio 2.08.02. In FreeCAD the DXF and
+the SVG open at true size with closed outlines and round holes as real
+circles, and extrude to a solid. The prepared model converts to a closed solid
+there and saves as STEP. Bambu Studio slices the prepared model with no
+warning. Other CAD programs have not been tested.
 
 ## Ask AI
 

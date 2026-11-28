@@ -1522,7 +1522,7 @@ def hollow(mesh, wall_mm, drain_holes, hole_mm):
 @action(
     "prepare_for_cad",
     "Prepare for CAD",
-    "Gets the model ready to open in a CAD program such as Fusion or FreeCAD. "
+    "Gets the model ready to open in a CAD program such as FreeCAD. "
     "It cuts the triangle count down to what a CAD program can convert, stands the model square "
     "on its flat faces, sits it on zero and puts the origin under its middle. "
     "Export it afterwards as STL, OBJ or 3MF and bring it into your CAD program as a mesh.",

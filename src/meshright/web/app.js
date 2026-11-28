@@ -2109,7 +2109,7 @@ const TOOLS = {
   curvature_map: { title: 'Curvature map' },
   prepare_for_cad: {
     title: 'Prepare for CAD', go: 'Prepare',
-    sub: 'Gets the model ready to open in a CAD program such as Fusion or FreeCAD: fewer triangles, standing square on its flat faces, sitting on zero with the origin under its middle. Afterwards use Export, then bring the file into your CAD program as a mesh.',
+    sub: 'Gets the model ready to open in a CAD program such as FreeCAD: fewer triangles, standing square on its flat faces, sitting on zero with the origin under its middle. Afterwards use Export, then bring the file into your CAD program as a mesh.',
     fields: { triangles: { label: 'Triangles to keep', step: 500, tip: 'CAD programs turn every triangle into a face. About 10,000 keeps them quick.' } },
     hint: 'Close any holes first (Make Solid) if you want a solid body in CAD and not a hollow skin.',
   },
