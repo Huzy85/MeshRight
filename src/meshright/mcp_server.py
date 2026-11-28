@@ -70,7 +70,9 @@ def _report(mesh) -> dict:
 
 
 def _write(mesh, target: Path) -> None:
-    data = mesh.export(file_type=target.suffix.lstrip("."))
+    from . import colour
+
+    data = colour.real(mesh).export(file_type=target.suffix.lstrip("."))  # never a heat map
     target.parent.mkdir(exist_ok=True)
     target.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
 

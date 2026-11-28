@@ -85,6 +85,36 @@ def carry(before: trimesh.Trimesh, after: trimesh.Trimesh) -> trimesh.Trimesh:
     return transfer(before, after)
 
 
+# A heat map (curvature, repair accuracy) is a way of looking at the model,
+# not a change to it. The map's colours sit on the mesh so the viewer shows
+# them, and the model's own colours wait in the metadata. The next step, an
+# export or a saved project all use the real colours again.
+MAP_KEY = "heat_map"
+
+
+def paint_map(mesh: trimesh.Trimesh, colours: np.ndarray) -> trimesh.Trimesh:
+    """A copy of ``mesh`` showing ``colours`` as a heat map, with its own
+    colours (if any) kept safe."""
+    shown = real(mesh).copy()
+    kept = of(shown).copy() if has(shown) else None
+    shown.visual = trimesh.visual.ColorVisuals(shown, vertex_colors=colours)
+    shown.metadata[MAP_KEY] = {"colours": kept}
+    return shown
+
+
+def real(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """The model as it really is: with its own colours, or none, in place of
+    a heat map. Returns ``mesh`` itself when it shows no heat map."""
+    if MAP_KEY not in mesh.metadata:
+        return mesh
+    kept = mesh.metadata[MAP_KEY].get("colours")
+    plain = trimesh.Trimesh(mesh.vertices, mesh.faces, process=False)
+    plain.metadata.update({k: v for k, v in mesh.metadata.items() if k != MAP_KEY})
+    if kept is not None and len(kept) == len(plain.vertices):
+        plain.visual = trimesh.visual.ColorVisuals(plain, vertex_colors=kept)
+    return plain
+
+
 def face_vertex_rgb(mesh: trimesh.Trimesh) -> bytes:
     """RGB for each corner of each triangle, in triangle order (as the viewer
     draws them)."""

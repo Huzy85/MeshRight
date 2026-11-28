@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- **Projects keep their colours.** A colour scan saved as a project, or recovered after a crash, came back grey. It now reopens in colour.
+- **Remove scan table cuts in the right place.** It could mistake a flat part of the object for the table and cut through it. It now finds the widest flat surface at the bottom, cuts cleanly along it, and seals the cut when the model was closed. If the scan was open, the message says the bottom is open and which step closes it.
+- **Photo repair takes phone photos.** The old limit of about 3 MB turned away ordinary 12 megapixel photos. The limit is now about 30 MB, and a photo above 64 megapixels gets a plain message.
+- **Heat maps no longer replace a scan's colours.** The curvature map and the repair accuracy map are shown in the viewer only. The next step, every export and a saved project use the model's own colours.
+
 ## 0.3.1
 
 - **Clean up no longer fails on some scans.** On scans with many small holes, Clean up could stop with "need at least one array to concatenate" after filling small patches. Fixed, with a test.

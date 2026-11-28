@@ -175,7 +175,7 @@ def test_remove_base_removes_faces():
     n_before = len(base.faces)
     mesh, receipt = run_action(base, "remove_base", {"margin_mm": 1.5})
     assert len(mesh.faces) < n_before
-    assert "base" in receipt.lower() or "removed" in receipt.lower()
+    assert "table" in receipt.lower() and "removing" in receipt.lower()
 
 
 def test_seam_polish_produces_watertight():

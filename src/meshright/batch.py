@@ -111,7 +111,9 @@ def process_file(path: Path, name: str, options: Options, printer=None) -> tuple
     result.problems_left = [i.title for i in after.issues if i.severity != "info"]
     result.ok = True
     result.output_name = f"{Path(name).stem}-meshright.{options.format}"
-    data = mesh.export(file_type=options.format)
+    from . import colour
+
+    data = colour.real(mesh).export(file_type=options.format)  # never a heat map
     return result, data.encode("utf-8") if isinstance(data, str) else data
 
 

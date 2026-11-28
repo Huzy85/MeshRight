@@ -39,7 +39,12 @@ def _mesh_bytes(mesh: trimesh.Trimesh) -> bytes:
 
 def _read_mesh(data: bytes) -> trimesh.Trimesh:
     loaded = trimesh.load(io.BytesIO(data), file_type="ply", process=False)
-    return trimesh.Trimesh(np.asarray(loaded.vertices), np.asarray(loaded.faces), process=False)
+    mesh = trimesh.Trimesh(np.asarray(loaded.vertices), np.asarray(loaded.faces), process=False)
+    from . import colour
+
+    if colour.has(loaded):  # a colour scan keeps its colours through save and reopen
+        mesh.visual = trimesh.visual.ColorVisuals(mesh, vertex_colors=colour.of(loaded).copy())
+    return mesh
 
 
 def save(doc: Document) -> bytes:
@@ -55,6 +60,9 @@ def write(doc: Document, target) -> None:
     with doc.lock:
         applied = list(doc.steps[: doc.position])
         original, current, dropped = doc.original, doc.mesh, doc.dropped
+    from . import colour
+
+    current = colour.real(current)  # a heat map is a view; the project keeps the real colours
     info = {
         "format": FORMAT_VERSION,
         "app": f"MeshRight {__version__}",

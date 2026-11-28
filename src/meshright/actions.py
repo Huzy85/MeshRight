@@ -76,6 +76,12 @@ def action(name: str, title: str, description: str, params: list[Param] | None =
 # would break the export (infinite coordinates).
 LIMIT_MM = 1_000_000.0
 
+# A photo sent for photo-guided repair arrives as base64 text. 40 million
+# characters is a 30 MB file, well above a phone camera's JPEG (3 to 15 MB);
+# 64 megapixels keeps the working memory for the outline under a gigabyte.
+PHOTO_MAX_CHARS = 40_000_000
+PHOTO_MAX_PIXELS = 64_000_000
+
 
 def _clean_params(act: Action, raw: dict) -> dict:
     unknown = set(raw) - {p.name for p in act.params}
@@ -121,8 +127,10 @@ def _clean_params(act: Action, raw: dict) -> dict:
                 raise ActionError(f"{p.name} can have at most {p.maximum:g} numbers.")
         elif p.kind == "text":
             value = str(value)
-            if not value or len(value) > (p.maximum or 200):
-                raise ActionError(f"{p.name} is missing or too long.")
+            if not value:
+                raise ActionError(f"{p.name} is missing.")
+            if len(value) > (p.maximum or 200):
+                raise ActionError(f"{p.name} is too long.")
         elif p.kind == "boolean":
             if isinstance(value, str):
                 value = value.strip().lower() in ("1", "true", "yes", "on")
@@ -140,6 +148,9 @@ def run_action(mesh: trimesh.Trimesh, name: str, params: dict | None = None) -> 
     if act is None:
         raise ActionError(f"Unknown action '{name}'.")
     clean = _clean_params(act, params or {})
+    from . import colour
+
+    mesh = colour.real(mesh)  # a heat map is only a view: steps work on the real model
     try:
         result, receipt = act.run(mesh.copy(), **clean)
     except (ActionError, MemoryError):
@@ -155,11 +166,9 @@ def run_action(mesh: trimesh.Trimesh, name: str, params: dict | None = None) -> 
     verts = np.asarray(result.vertices)
     if not np.isfinite(verts).all() or np.abs(verts).max(initial=0) > LIMIT_MM * 10:
         raise ActionError("That would put the model impossibly far away or make it impossibly big, so it was not done.")
-    from .colour import carry
-
     if "scanner" in mesh.metadata:  # where the scan came from stays known
         result.metadata["scanner"] = mesh.metadata["scanner"]
-    return carry(mesh, result), receipt
+    return colour.carry(mesh, result), receipt
 
 
 def _mm(value: float) -> str:
@@ -679,31 +688,77 @@ def smooth_scan(mesh, strength):
     [Param("margin_mm", "number", "How high above the table surface to make the cut, in mm. 0.5 mm avoids accidentally cutting into the model.", minimum=0.0, maximum=10.0, default=0.5)],
 )
 def remove_base(mesh, margin_mm):
-    z_lo, z_hi = mesh.bounds[0][2], mesh.bounds[1][2]
-    z_range = z_hi - z_lo
-    if z_range < 2:
-        raise ActionError("The model is thinner than 2 mm; cannot detect a base plane.")
-    # Find faces in the bottom 25% that are nearly horizontal (normal ≈ ±Z).
-    bot = mesh.triangles_center[:, 2] < z_lo + z_range * 0.25
-    horiz = np.abs(mesh.face_normals[:, 2]) > 0.85
-    base_mask = bot & horiz
-    if base_mask.sum() < 20:
-        raise ActionError("No flat base detected. If the object is not sitting on a flat surface, this action is not needed.")
-    base_z = float(mesh.triangles_center[base_mask, 2].mean())
+    if mesh.extents[2] < 2:
+        raise ActionError("The model is thinner than 2 mm, so there is no table to find.")
+    base_z = _table_height(mesh)
+    if base_z is None:
+        raise ActionError("No flat table was found under the model. If the object is not sitting on a flat surface, this step is not needed.")
     cut_z = base_z + float(margin_mm)
-    # Keep only faces whose centre is above the cut.
-    keep = mesh.triangles_center[:, 2] > cut_z
-    if keep.sum() == 0:
+    if cut_z >= mesh.bounds[1][2]:
         raise ActionError("The cut would remove the whole model. Is the scan the right way up?")
-    kept = trimesh.Trimesh(mesh.vertices, mesh.faces[keep], process=False)
-    kept.remove_unreferenced_vertices()
     from . import repair
-    kept = repair.tidy(kept)
-    removed = len(mesh.faces) - len(kept.faces)
-    return kept, (
-        f"Detected base at Z = {base_z:.1f} mm; cut at {cut_z:.1f} mm; "
-        f"removed {removed:,} triangles ({removed * 100 // len(mesh.faces)}% of model)"
+
+    kept = None
+    if mesh.is_watertight:  # a closed model stays closed: the cut is sealed flat
+        try:
+            import manifold3d
+
+            solid = manifold3d.Manifold(manifold3d.Mesh(
+                vert_properties=np.asarray(mesh.vertices, dtype=np.float32),
+                tri_verts=np.asarray(mesh.faces, dtype=np.uint32),
+            ))
+            if solid.status() == manifold3d.Error.NoError:
+                cut = solid.trim_by_plane((0.0, 0.0, 1.0), cut_z).to_mesh()
+                kept = trimesh.Trimesh(np.asarray(cut.vert_properties)[:, :3], np.asarray(cut.tri_verts), process=True)
+        except Exception as exc:  # noqa: BLE001 - sealing is a bonus; fall back to a plain cut
+            log.info("remove_base: could not seal the cut: %r", exc)
+    if kept is None or len(kept.faces) == 0:
+        from trimesh.intersections import slice_faces_plane
+
+        verts, faces = slice_faces_plane(
+            np.asarray(mesh.vertices), np.asarray(mesh.faces), (0.0, 0.0, 1.0), (0.0, 0.0, cut_z)
+        )[:2]
+        kept = trimesh.Trimesh(verts, faces, process=True)
+    if len(kept.faces) == 0:
+        raise ActionError("The cut would remove the whole model. Is the scan the right way up?")
+    kept = repair.tidy(trimesh.Trimesh(kept.vertices, kept.faces, process=False))
+    low = float(mesh.bounds[0][2])
+    ending = (
+        "The bottom is sealed flat." if kept.is_watertight
+        else "The bottom is open where the table was: run Clean up or Cut a flat bottom to close it."
     )
+    return kept, (
+        f"Found the table surface {base_z - low:.1f} mm above the lowest point and cut {float(margin_mm):g} mm above it, "
+        f"removing the bottom {cut_z - low:.1f} mm of the scan. {ending}"
+    )
+
+
+def _table_height(mesh) -> float | None:
+    """The height (Z) of the table a scan is standing on, or None.
+
+    The table is the widest flat, level surface near the bottom. Level
+    triangles in the bottom quarter are sorted into thin height bands by
+    area; the table is the highest band holding at least half the area of
+    the biggest one. So a thick turntable is found at its top face, and a
+    small flat foot of the object itself, further up, is left alone."""
+    z_lo, z_hi = float(mesh.bounds[0][2]), float(mesh.bounds[1][2])
+    span = z_hi - z_lo
+    if span <= 0:
+        return None
+    centre_z = mesh.triangles_center[:, 2]
+    level = (centre_z < z_lo + span * 0.25) & (np.abs(mesh.face_normals[:, 2]) > 0.85)
+    if level.sum() < 20:
+        return None
+    z, area = centre_z[level], mesh.area_faces[level]
+    band = max(span * 0.005, 0.2)  # mm: wider than scanner noise on a flat table
+    index = np.floor((z - z_lo) / band).astype(int)
+    per_band = np.bincount(index, weights=area)
+    # A surface on a band edge falls into two bands: count neighbours together.
+    padded = np.pad(per_band, 1)
+    joined = padded[:-2] + padded[1:-1] + padded[2:]
+    top = int(np.flatnonzero(joined >= joined.max() * 0.5).max())
+    near = np.abs(index - top) <= 1
+    return float(np.average(z[near], weights=area[near]))
 
 
 @action(
@@ -809,9 +864,9 @@ def deviation_map(mesh, reference):
         yellows + (reds - yellows) * np.clip((distances - 0.5) / 1.5, 0, 1)[:, None],
     )
     rgb = np.clip(rgb, 0, 1)
-    vertex_colors = (rgb * 255).astype(np.uint8)
-    result = mesh.copy()
-    result.visual = trimesh.visual.ColorVisuals(mesh=result, vertex_colors=vertex_colors)
+    from . import colour
+
+    result = colour.paint_map(mesh, (rgb * 255).astype(np.uint8))
     p50 = float(np.percentile(distances, 50))
     p95 = float(np.percentile(distances, 95))
     worst = float(distances.max())
@@ -840,9 +895,7 @@ def scan_to_print(mesh, target_triangles):
     z_lo, z_hi = result.bounds[0][2], result.bounds[1][2]
     z_range = z_hi - z_lo
     if z_range >= 2:
-        bot = result.triangles_center[:, 2] < z_lo + z_range * 0.25
-        horiz = np.abs(result.face_normals[:, 2]) > 0.85
-        if (bot & horiz).sum() >= 20:
+        if _table_height(result) is not None:
             result, note = run_action(result, "remove_base", {"margin_mm": 0.5})
             steps.append("removed scan table")
 
@@ -894,8 +947,9 @@ def curvature_map(mesh):
         grey + (cool - grey) * (-t[:, None]),
     )
     rgb = np.clip(rgb, 0, 1)
-    result = mesh.copy()
-    result.visual = trimesh.visual.ColorVisuals(mesh=result, vertex_colors=(rgb * 255).astype(np.uint8))
+    from . import colour
+
+    result = colour.paint_map(mesh, (rgb * 255).astype(np.uint8))
     flat_pct = int((np.abs(kappa) < p95 * 0.15).sum() * 100 / len(kappa))
     return result, (
         f"Curvature map: {flat_pct}% of surface is flat — orange = convex, blue = concave, grey = flat. "
@@ -926,7 +980,7 @@ def symmetry_repair_action(mesh, keep):
     "Take a photo of the intact version of your broken part, click 4 matching spots on the photo and on the scan, and MeshRight figures out where the camera was, spots the missing geometry, and fills it in.",
     [
         Param("photo_data", "text",
-              "The photo of the original part, encoded as base64. The frontend encodes the uploaded image before sending it here.", maximum=4_000_000),
+              "The photo of the original part, encoded as base64 (JPEG or PNG, up to about 30 MB).", maximum=PHOTO_MAX_CHARS),
         Param("pts2d", "text",
               "Matching spots on the photo — pixel positions separated by commas: x1,y1,x2,y2,x3,y3,x4,y4 (at least 4 pairs, no spaces).", maximum=512),
         Param("pts3d", "text",
@@ -954,6 +1008,13 @@ def photo_repair(mesh, photo_data, pts2d, pts3d, bg_threshold):
     try:
         image = PilImage.open(io.BytesIO(img_bytes))
         img_w, img_h = image.size
+        if img_w * img_h > PHOTO_MAX_PIXELS:
+            raise ActionError(
+                f"The photo is {img_w * img_h / 1e6:.0f} megapixels, which is more than MeshRight can work with "
+                f"({PHOTO_MAX_PIXELS // 1_000_000}). Save a smaller copy and try again."
+            )
+    except ActionError:
+        raise
     except Exception as e:
         raise ActionError(f"Could not open the photo — make sure it is a JPEG or PNG file: {e}") from e
 

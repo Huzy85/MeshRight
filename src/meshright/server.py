@@ -633,7 +633,7 @@ async def send_to_slicer(doc_id: str, body: dict = Body(...)) -> dict:
     if not isinstance(slicer_id, str):
         raise HTTPException(status_code=400, detail="Choose a slicer.")
     stem = _stem(doc.name)
-    data = await run_in_threadpool(lambda: doc.snapshot().export(file_type="3mf"))
+    data = await run_in_threadpool(lambda: _real(doc.snapshot()).export(file_type="3mf"))
     try:
         await run_in_threadpool(slicers.send, slicer_id, f"{stem}-meshright.3mf", data)
     except ValueError as exc:
@@ -699,6 +699,13 @@ async def history_command(doc_id: str, command: str) -> dict:
 # doc id -> (the mesh it was made from, STL bytes, triangles shown). Holding
 # the mesh itself (not its id number) means a stale copy is never served.
 _display_cache: OrderedDict[str, dict] = OrderedDict()
+
+
+def _real(mesh):
+    """What is saved and sent on: the model's own colours, never a heat map."""
+    from .colour import real
+
+    return real(mesh)
 
 
 def _display_entry(doc_id: str, doc: Document) -> dict:
@@ -806,7 +813,7 @@ async def export(doc_id: str, format: str = "stl") -> Response:
     filename = f"{_stem(doc.name)}-meshright.{fmt}"
 
     def work():
-        mesh = doc.snapshot()
+        mesh = _real(doc.snapshot())
         import numpy as np
 
         if not np.isfinite(mesh.vertices).all() or np.abs(mesh.vertices).max(initial=0) > 3e38:
@@ -833,7 +840,7 @@ async def export_colours(doc_id: str, colours: int = 4) -> Response:
     doc = _get(doc_id)
     stem = _stem(doc.name)
     try:
-        data, summary = await run_in_threadpool(colour_export.export, doc.snapshot(), colours, stem)
+        data, summary = await run_in_threadpool(colour_export.export, _real(doc.snapshot()), colours, stem)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return Response(
