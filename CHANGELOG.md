@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.0
 
 - **CAD check and Rebuild as a clean part.** Two more tools under Take it into CAD. CAD check gives a score out of 100 for how well the model can be redrawn from outlines and round holes, says where any mismatch is, and sends curved, organic shapes to sculpting software with advice. Rebuild as a clean part replaces a scanned mechanical part with a clean one made of straight edges and true circles, and reports how closely it matches the scan. Both work through the AI assistant and `meshright mcp`.
 - **Take it into CAD.** Three new tools under Scan repair in Advanced mode. Prepare for CAD cuts the triangle count to what a CAD program can convert, stands the part square on its flat faces and puts the origin under its middle. It stops early, and says so, if going lower would change the shape. Measure for CAD lists the overall size, every flat face, and every round hole and shaft with its diameter, centre and depth. Outline drawing cuts the model at any height and saves the outline as DXF or SVG in millimetres, with round holes as true circles. All three also work through the AI assistant and `meshright mcp`, which gains an `export_outline` tool.

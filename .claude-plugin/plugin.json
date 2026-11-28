@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "meshright",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Check and fix 3D scans and models for 3D printing, on your own computer: score a file, run Clean up or single actions, export colour scans, read printer settings.",
   "author": { "name": "MeshRight contributors" },
   "homepage": "https://github.com/Huzy85/MeshRight",
