@@ -96,8 +96,14 @@ jobs:
           path: dist/
 
   publish:
-    needs: [check, build]
-    if: needs.check.outputs.new == 'true' || github.event_name == 'release'
+    # Waits for the apps, whose builds run the tests on Windows, macOS and
+    # Linux: a version number on PyPI can never be reused, so nothing goes
+    # there until all three pass. (A release published by hand skips the apps.)
+    needs: [check, build, apps]
+    if: >-
+      always() && needs.build.result == 'success'
+      && (needs.apps.result == 'success' || needs.apps.result == 'skipped')
+      && (needs.check.outputs.new == 'true' || github.event_name == 'release')
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -108,3 +114,6 @@ jobs:
           name: python-package
           path: dist/
       - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+        with:
+          # A second run for the same version must not fail on files already there.
+          skip-existing: true
