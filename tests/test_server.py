@@ -180,3 +180,17 @@ def test_flexible_filament_asks_for_thicker_walls(tmp_path):
     flexible = client.get(f"/api/doc/{doc}/wall-thickness?flexible=true").json()
     assert normal["limit_mm"] == 0.8 and flexible["limit_mm"] == pytest.approx(1.2)
     assert normal["thin_share"] < 0.5 < flexible["thin_share"]
+
+
+def test_holes_are_listed_with_their_width(cube_with_hole, tmp_path):
+    doc_id = open_doc(cube_with_hole, tmp_path)["doc_id"]
+    holes = client.get(f"/api/doc/{doc_id}/holes").json()["holes"]
+    assert len(holes) == 1
+    assert holes[0]["edges"] >= 3
+    assert holes[0]["width_mm"] > 0
+    assert holes[0]["round"] is False  # a missing square panel is not a round hole
+
+
+def test_a_closed_model_lists_no_holes(cube, tmp_path):
+    doc_id = open_doc(cube, tmp_path)["doc_id"]
+    assert client.get(f"/api/doc/{doc_id}/holes").json() == {"holes": []}

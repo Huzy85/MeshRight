@@ -1,5 +1,17 @@
 # Changes
 
+## 0.5.0
+
+- **Fill holes can stop at a width.** Set "Only holes up to" in mm and Fill holes closes the small ones and leaves wider openings alone. The receipt says how many it left.
+- **Set origin.** A new tool under Take it into CAD moves the model so its middle, its lowest corner or the middle of its underside sits at zero.
+- **Fill holes can leave round holes open.** Tick "Leave round holes open" and it fills tears and missed patches but keeps screw holes and bores. The pop-up says how many round holes it found before you run it.
+- **Remove spikes.** A new tool under Scan repair presses down the sharp needles a scanner leaves. Only each spike and the points touching it move, and the receipt says how many points that was.
+- **Fill holes warns about torn rims.** When a hole has a ragged rim, the pop-up and the receipt say so and point to Repair a wound, which smooths the rim first and gives a cleaner patch.
+- Tool settings use plain words. Scan to print, Fill holes and Repair a wound now offer choices such as Light, Standard and Strong. Custom still takes an exact number.
+- Fill holes tells you what it will do first. The pop-up says how many holes the chosen size fills and how wide the ones left open are.
+- Three picture cards at the top of Scan repair: Print it, Into CAD and Mend a break.
+- Before and after. Scan to print, Even out triangles and Prepare for CAD show the model before and after side by side, with the triangle counts.
+
 ## 0.4.0
 
 - **CAD check and Rebuild as a clean part.** Two more tools under Take it into CAD. CAD check gives a score out of 100 for how well the model can be redrawn from outlines and round holes, says where any mismatch is, and sends curved, organic shapes to sculpting software with advice. Rebuild as a clean part replaces a scanned mechanical part with a clean one made of straight edges and true circles, and reports how closely it matches the scan. Both work through the AI assistant and `meshright mcp`.

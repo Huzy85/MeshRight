@@ -438,6 +438,11 @@ def even_triangles(mesh: trimesh.Trimesh, target: int, rounds: int = 4) -> trime
 
 
 EVEN_FINENESS = 3.0  # the fine cut has edges this many times shorter than the final ones
+ROUND_RIM = 0.06  # a round hole's rim strays from a true circle by this share of its radius at most
+ROUND_DEPTH = 0.5  # and wanders in and out of its own plane by this share of the radius at most
+SPIKE_STANDS_OUT = 3.0
+# A rim this many times longer than a band stretched round it is torn.
+RAGGED_RIM = 1.6  # a spike sticks out this many times further than the surface two steps away
 EVEN_PINHOLE = 10  # rings up to this many edges are defects of the rebuild, not real holes
 
 
@@ -518,6 +523,129 @@ def _curved_positions(v: np.ndarray, f: np.ndarray, free: np.ndarray, rim: np.nd
     if np.all(np.isfinite(solved)):
         out[free] = solved
     return out
+
+
+def hole_width(rim_points: np.ndarray) -> float:
+    """How far across a hole is, in mm: the longest side of the tightest box round its rim."""
+    rim = np.asarray(rim_points, dtype=np.float64)
+    centred = rim - rim.mean(axis=0)
+    try:
+        _, _, axes = np.linalg.svd(centred, full_matrices=False)
+        centred = centred @ axes.T
+    except np.linalg.LinAlgError:
+        pass
+    return float(np.ptp(centred, axis=0).max())
+
+
+def is_round_hole(rim_points: np.ndarray) -> bool:
+    """True when a hole's rim is a circle: the mark of a drilled or moulded
+    hole, where a tear or a missed patch has an uneven rim."""
+    rim = np.asarray(rim_points, dtype=np.float64)
+    if len(rim) < 8:
+        return False
+    centred = rim - rim.mean(axis=0)
+    try:
+        _, _, axes = np.linalg.svd(centred, full_matrices=False)
+    except np.linalg.LinAlgError:
+        return False
+    flat = centred @ axes.T
+    x, y, off = flat[:, 0], flat[:, 1], flat[:, 2]
+    # Best circle through the rim, seen flat-on.
+    fit, *_ = np.linalg.lstsq(np.column_stack([2 * x, 2 * y, np.ones(len(x))]), x * x + y * y, rcond=None)
+    square = fit[2] + fit[0] ** 2 + fit[1] ** 2
+    if square <= 0:
+        return False
+    radius = float(np.sqrt(square))
+    spread = np.hypot(x - fit[0], y - fit[1]) - radius
+    if np.sqrt((spread ** 2).mean()) > ROUND_RIM * radius or np.abs(spread).max() > 3 * ROUND_RIM * radius:
+        return False
+    if np.sqrt((off ** 2).mean()) > ROUND_DEPTH * radius:
+        return False
+    # The rim has to go all the way round, not sit on one arc of the circle.
+    angles = np.sort(np.arctan2(y - fit[1], x - fit[0]))
+    gaps = np.diff(np.concatenate([angles, [angles[0] + 2 * np.pi]]))
+    return bool(gaps.max() < np.pi / 3)
+
+
+def is_ragged_hole(rim_points: np.ndarray) -> bool:
+    """True when a hole's rim is torn: it wanders in and out so much that it
+    is far longer than a band stretched round it. A patch over a rim like
+    that creases, and smoothing the rim first gives a better one."""
+    from scipy.spatial import ConvexHull, QhullError
+
+    rim = np.asarray(rim_points, dtype=np.float64)
+    if len(rim) < 12:
+        return False
+    centred = rim - rim.mean(axis=0)
+    try:
+        _, _, axes = np.linalg.svd(centred, full_matrices=False)
+        band = ConvexHull((centred @ axes.T)[:, :2]).area  # in 2D this is the length round
+    except (np.linalg.LinAlgError, QhullError, ValueError):
+        return False
+    length = float(np.linalg.norm(np.diff(np.vstack([rim, rim[:1]]), axis=0), axis=1).sum())
+    return bool(band > 0 and length > RAGGED_RIM * band)
+
+
+def find_spikes(mesh: trimesh.Trimesh, heights: float) -> np.ndarray:
+    """Points that stick out alone from the surface, as True in a list of all
+    points. A spike stands off the middle of its neighbours by ``heights``
+    times the width of the ring they form, or more, while the surface a
+    step further out is calm.
+    Sharp corners and edges of a part are not spikes: their neighbours are
+    just as sharp."""
+    from scipy.sparse import coo_matrix, diags
+
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    edges = np.asarray(mesh.edges_unique)
+    n = len(v)
+    if n < 10 or len(edges) == 0:
+        return np.zeros(n, dtype=bool)
+    link = coo_matrix(
+        (np.ones(len(edges) * 2), (np.concatenate([edges[:, 0], edges[:, 1]]), np.concatenate([edges[:, 1], edges[:, 0]]))),
+        shape=(n, n),
+    ).tocsr()
+    degree = np.asarray(link.sum(axis=1)).ravel()
+    degree[degree == 0] = 1.0
+    middle = diags(1.0 / degree) @ link @ v
+    out = np.linalg.norm(v - middle, axis=1)
+    # How wide each point's ring of neighbours is: the foot a spike stands on.
+    foot = np.sqrt(np.maximum(np.asarray(diags(1.0 / degree) @ link @ (v * v).sum(axis=1)).ravel() - (middle * middle).sum(axis=1), 0.0))
+    on_rim = np.zeros(n, dtype=bool)
+    for ring in boundary_loops(mesh):
+        on_rim[ring] = True
+    spikes = np.zeros(n, dtype=bool)
+    two_steps = (link @ link).tolil()
+    near = link.tolil()
+    for i in np.flatnonzero((out >= heights * foot) & (foot > 0) & ~on_rim):
+        further = np.setdiff1d(two_steps.rows[i], near.rows[i] + [i])
+        if len(further) == 0:
+            continue
+        calm = float(np.median(out[further]))
+        if out[i] >= SPIKE_STANDS_OUT * max(calm, 1e-9):
+            spikes[i] = True
+    return spikes
+
+
+def remove_spikes(mesh: trimesh.Trimesh, heights: float, rounds: int = 3) -> tuple[trimesh.Trimesh, int]:
+    """Press every spike back into the surface around it. Only the spike and
+    the points touching it move. Returns the mesh and how many spikes went."""
+    result = mesh.copy()
+    result.merge_vertices()  # split corners would tear apart when moved
+    total = 0
+    for _ in range(rounds):
+        spikes = find_spikes(result, heights)
+        if not spikes.any():
+            break
+        total += int(spikes.sum())
+        v = np.asarray(result.vertices, dtype=np.float64).copy()
+        neighbours = result.vertex_neighbors
+        for _ in range(3):  # twice more so spikes that touch settle together
+            for i in np.flatnonzero(spikes):
+                if neighbours[i]:
+                    v[i] = v[neighbours[i]].mean(axis=0)
+        result.vertices = v
+        result = smooth_near(result, grow(result, spikes, 1), 2)
+    return result, total
 
 
 def fill_holes_curved(mesh: trimesh.Trimesh, max_edges: int = 600, choose=None, shape=None) -> tuple[trimesh.Trimesh, str]:
@@ -614,7 +742,9 @@ def fill_holes_curved(mesh: trimesh.Trimesh, max_edges: int = 600, choose=None, 
     result = tidy(result)
 
     # Last resort: if patches crossed each other, let pymeshfix sort it out.
-    if not result.is_watertight:
+    # It closes every hole it meets, so it only runs when more is open than
+    # the holes that were left open on purpose.
+    if not result.is_watertight and len(boundary_loops(result)) > len(loops) - len(small):
         try:
             import pymeshfix
             tin = pymeshfix.PyTMesh()

@@ -153,6 +153,11 @@ opens a short dialog with plain settings. They are also available through
 - **Fill holes** with a patch that follows the curve of the surface around it,
   and **Repair a wound** for a broken-off area whose piece is lost. Wound
   repair smooths only around the holes it fills. The rest is left as scanned.
+  Fill holes can stop at a width in mm and can leave round holes (screw holes,
+  bores) open. It tells you first how many holes it will fill, and points you
+  to Repair a wound when a rim is torn.
+- **Remove spikes**: presses down the sharp needles a scanner leaves where it
+  misread the surface. Only each spike and the points touching it move.
 - **Join a broken piece** by clicking three matching spots on each part, then
   **Polish seam** to smooth the join line only. Polish seam works straight
   after a join. Later on it says so and rebuilds the whole model instead.
@@ -178,7 +183,7 @@ opens a short dialog with plain settings. They are also available through
 ![A rough scan of a chain sprocket with a hub and keyway is prepared for CAD, gets a CAD score of 100 out of 100, and is rebuilt as a clean part of 3,176 triangles](docs/cad.gif)
 
 A scan is a skin of triangles. A CAD program wants sketches and solids. These
-five tools, under **Scan repair** in Advanced mode, close most of that gap
+tools, under **Scan repair** in Advanced mode, close most of that gap
 for mechanical parts. They do not turn a scan into an editable CAD model by
 themselves. They do not suit organic shapes such as figures, and CAD check
 tells you when a model is one of those.

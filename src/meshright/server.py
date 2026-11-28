@@ -872,6 +872,34 @@ async def outline(doc_id: str, axis: str = "z", at: float = 0.5, format: str = "
     return Response(content=text.encode("utf-8"), media_type=OUTLINE_FORMATS[fmt], headers=headers)
 
 
+@app.get("/api/doc/{doc_id}/holes")
+async def holes(doc_id: str) -> dict:
+    """Every open hole in the model, with how many edges run round its rim and
+    how many mm it is across and whether its rim is round, smallest first.
+    Nothing is changed."""
+    import numpy as np
+
+    from . import repair
+
+    doc = _get(doc_id)
+
+    def work():
+        mesh = _real(doc.snapshot())
+        points = np.asarray(mesh.vertices)
+        found = [
+            {
+                "edges": len(ring),
+                "width_mm": round(repair.hole_width(points[np.asarray(ring)]), 2),
+                "round": repair.is_round_hole(points[np.asarray(ring)]),
+                "ragged": repair.is_ragged_hole(points[np.asarray(ring)]),
+            }
+            for ring in repair.boundary_loops(mesh)
+        ]
+        return sorted(found, key=lambda h: h["width_mm"])
+
+    return {"holes": await run_in_threadpool(work)}
+
+
 @app.get("/api/doc/{doc_id}/export-colours")
 async def export_colours(doc_id: str, colours: int = 4) -> Response:
     """A 3MF painted for multi-colour printing (Bambu Studio, PrusaSlicer,

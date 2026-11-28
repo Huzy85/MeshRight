@@ -294,6 +294,27 @@ def place_on_bed(mesh):
 
 
 @action(
+    "set_origin",
+    "Set origin",
+    "Moves the model so a chosen spot sits at zero on all three axes. Useful before measuring it or taking it into CAD. The shape does not change.",
+    [
+        Param("where", "choice", "Which spot goes to zero: centre (the middle of the model), corner (its lowest left front corner) or bottom_centre (the middle of its underside).", choices=("centre", "corner", "bottom_centre"), default="bottom_centre"),
+    ],
+    keeps_shape=True,
+)
+def set_origin(mesh, where):
+    low, high = mesh.bounds
+    spot = (low + high) / 2
+    if where == "corner":
+        spot = low.copy()
+    elif where == "bottom_centre":
+        spot[2] = low[2]
+    mesh.apply_translation(-spot)
+    words = {"centre": "the middle of the model", "corner": "its lowest left front corner", "bottom_centre": "the middle of its underside"}
+    return mesh, f"Moved the model so {words[where]} is at zero"
+
+
+@action(
     "set_bottom",
     "Set the bottom",
     "Turns the model so the side you choose faces down, then sits it on the bed.",
@@ -815,13 +836,71 @@ def seam_polish(mesh, detail_mm):
 @action(
     "fill_curved",
     "Fill holes",
-    "Fills in holes so the patch follows the shape of the surface around it. A hole in a rounded part gets a rounded patch, not a flat lid.",
-    [Param("max_hole_edges", "number", "The largest hole to fill, counted in edge segments around its rim. Higher fills bigger holes too. Leave very large openings unfilled if they are meant to be there.", minimum=10, maximum=1000, default=300)],
+    "Fills in holes so the patch follows the shape of the surface around it. A hole in a rounded part gets a rounded patch, not a flat lid. Set a width limit to fill only the small holes and leave bigger openings alone.",
+    [
+        Param("max_hole_edges", "number", "The largest hole to fill, counted in edge segments around its rim. Higher fills bigger holes too. Leave very large openings unfilled if they are meant to be there.", minimum=10, maximum=1000, default=300),
+        Param("max_hole_mm", "number", "Only fill holes up to this many mm across. Wider holes are left open. 0 means no width limit.", minimum=0, maximum=10000, default=0.0),
+        Param("keep_round", "boolean", "Leave holes with a round rim open. Drilled and moulded holes are round; tears and missed patches are not. Turn this on for parts with screw holes or bores.", default=False),
+    ],
 )
-def fill_curved(mesh, max_hole_edges):
+def fill_curved(mesh, max_hole_edges, max_hole_mm=0.0, keep_round=False):
     from . import repair
 
-    result, note = repair.fill_holes_curved(mesh, max_edges=int(max_hole_edges))
+    points = np.asarray(mesh.vertices)
+    wide = 0
+    round_ones = 0
+    torn = 0
+
+    def wanted(ring):
+        nonlocal wide, round_ones, torn
+        rim = points[np.asarray(ring)]
+        if max_hole_mm > 0 and repair.hole_width(rim) > max_hole_mm:
+            wide += 1
+            return False
+        if keep_round and repair.is_round_hole(rim):
+            round_ones += 1
+            return False
+        torn += bool(repair.is_ragged_hole(rim))
+        return True
+
+    result, note = repair.fill_holes_curved(mesh, max_edges=int(max_hole_edges), choose=wanted)
+    why = []
+    if wide:
+        why.append(f"{wide} wider than {max_hole_mm:g} mm")
+    if round_ones:
+        why.append(f"{round_ones} round")
+    if note == "No holes were picked to fill.":
+        if round_ones and not wide:
+            return result, f"Every hole is round ({round_ones}), so nothing was filled. Untick \"Leave round holes open\" to fill them too."
+        if round_ones:
+            return result, f"Nothing was filled: {' and '.join(why)}."
+        return result, f"No hole is {max_hole_mm:g} mm across or less, so nothing was filled. Raise the width limit to fill bigger holes."
+    if why:
+        note += f" ({', '.join(why)})"
+    if torn:
+        note = note.rstrip(".") + f". {torn} had a torn rim, so {'its patch' if torn == 1 else 'their patches'} may show a crease: if so, press Undo and use Repair a wound, which smooths the rim first."
+    return result, note
+
+
+@action(
+    "remove_spikes",
+    "Remove spikes",
+    "Presses down the sharp needles and pimples a scanner leaves where it misread the surface. Only each spike and the points touching it move. The rest of the model, and the real corners and edges of a part, stay exactly where they are.",
+    [Param("strength", "choice", "How small a spike to go after: gentle takes only the tall needles, standard also takes shorter ones.", choices=("gentle", "standard"), default="standard")],
+)
+def remove_spikes(mesh, strength):
+    from . import repair
+
+    heights = {"gentle": 2.5, "standard": 1.5}[strength]
+    result, count = repair.remove_spikes(mesh, heights)
+    if not count:
+        return mesh, "No spikes found. For an all-over grainy surface use Smooth scan."
+    base = mesh.copy()
+    base.merge_vertices()
+    note = f"Pressed down {count} spike{'s' if count != 1 else ''}."
+    if len(base.vertices) == len(result.vertices):
+        moved = int((np.abs(np.asarray(base.vertices) - np.asarray(result.vertices)).max(axis=1) > 1e-9).sum())
+        note += f" {moved:,} of {len(base.vertices):,} points moved; the rest are exactly where they were."
     return result, note
 
 

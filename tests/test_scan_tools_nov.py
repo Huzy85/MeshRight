@@ -69,6 +69,140 @@ def test_fill_holes_gives_a_rounded_patch():
     assert out.vertices[:, 0].max() > 18.0
 
 
+def two_hole_ball():
+    """A ball with a wide hole on top and a narrow one on the side."""
+    whole = ball()
+    centre = whole.triangles_center
+    return trimesh.Trimesh(whole.vertices, whole.faces[(centre[:, 2] < 15) & (centre[:, 0] < 19)], process=True)
+
+
+def test_fill_holes_can_leave_the_wide_ones():
+    holed = two_hole_ball()
+    widths = sorted(repair.hole_width(holed.vertices[np.asarray(ring)]) for ring in repair.boundary_loops(holed))
+    assert len(widths) == 2 and widths[0] < 16 < 24 < widths[1]
+    out, note = run(holed.copy(), "fill_curved", {"max_hole_mm": 20})
+    assert len(repair.boundary_loops(out)) == 1, note
+    assert out.vertices[:, 0].max() > 19.3  # the narrow side hole was filled
+    assert out.vertices[:, 2].max() < 16.5  # the wide top hole was left
+    assert "wider than 20 mm" in note
+    same, note = run(holed.copy(), "fill_curved", {"max_hole_mm": 2})
+    assert len(repair.boundary_loops(same)) == 2 and "nothing was filled" in note
+    assert run(holed.copy(), "fill_curved", {})[0].is_watertight
+
+
+def ball_with_holes(*gone):
+    """A fine ball with a hole wherever one of the ``gone`` tests is true."""
+    whole = ball(5)
+    centre = whole.triangles_center
+    keep = np.ones(len(centre), dtype=bool)
+    for test in gone:
+        keep &= ~test(centre)
+    return trimesh.Trimesh(whole.vertices, whole.faces[keep], process=True)
+
+
+def round_hole(c):
+    return c[:, 2] > 17
+
+
+def torn_hole(c):
+    angle = np.arctan2(c[:, 1], c[:, 2])
+    return (c[:, 0] > 0) & (np.hypot(c[:, 1], c[:, 2]) < 6 + 3 * np.sin(5 * angle))
+
+
+def test_a_torn_rim_is_spotted_and_fill_holes_points_to_repair_a_wound():
+    from meshright import actions
+
+    torn = ball_with_holes(torn_hole)
+    (ring,) = repair.boundary_loops(torn)
+    assert repair.is_ragged_hole(torn.vertices[np.asarray(ring)])
+    for clean in (round_hole, lambda c: (c[:, 2] > 0) & (np.abs(c[:, 0]) < 6) & (np.abs(c[:, 1]) < 6)):
+        holed = ball_with_holes(clean)
+        (ring,) = repair.boundary_loops(holed)
+        assert not repair.is_ragged_hole(holed.vertices[np.asarray(ring)])
+    _, note = actions.run_action(torn, "fill_curved", {"max_hole_edges": 1000})
+    assert "Repair a wound" in note
+    _, note = actions.run_action(ball_with_holes(round_hole), "fill_curved", {"max_hole_edges": 1000})
+    assert "Repair a wound" not in note
+
+
+@pytest.mark.parametrize("name, gone, expected", [
+    ("round", round_hole, True),
+    ("torn", torn_hole, False),
+    ("oval", lambda c: (c[:, 2] > 0) & ((c[:, 0] / 9) ** 2 + (c[:, 1] / 5) ** 2 < 1), False),
+    ("square", lambda c: (c[:, 2] > 0) & (np.abs(c[:, 0]) < 6) & (np.abs(c[:, 1]) < 6), False),
+    ("half moon", lambda c: (c[:, 2] > 0) & (np.hypot(c[:, 0], c[:, 1]) < 8) & (c[:, 0] > 0), False),
+])
+def test_only_a_circle_counts_as_a_round_hole(name, gone, expected):
+    holed = ball_with_holes(gone)
+    (ring,) = repair.boundary_loops(holed)
+    assert repair.is_round_hole(holed.vertices[np.asarray(ring)]) is expected, name
+
+
+def test_fill_holes_can_leave_round_holes_open():
+    holed = ball_with_holes(round_hole, torn_hole)
+    assert len(repair.boundary_loops(holed)) == 2
+    out, note = run(holed.copy(), "fill_curved", {"keep_round": True})
+    (left,) = repair.boundary_loops(out)
+    assert repair.is_round_hole(out.vertices[np.asarray(left)])  # the round one is still open
+    assert out.vertices[:, 0].max() > 19.5  # the torn one was filled
+    assert "1 round" in note
+    assert run(holed.copy(), "fill_curved", {})[0].is_watertight  # off by default
+    only_round = ball_with_holes(round_hole)
+    same, note = run(only_round, "fill_curved", {"keep_round": True})
+    assert len(repair.boundary_loops(same)) == 1 and "nothing was filled" in note
+
+
+def spiky_ball(height=4.0, count=12):
+    whole = ball()
+    spots = np.random.default_rng(1).choice(len(whole.vertices), count, replace=False)
+    points = whole.vertices.copy()
+    points[spots] += whole.vertex_normals[spots] * height
+    return trimesh.Trimesh(points, whole.faces, process=False), spots
+
+
+def test_remove_spikes_presses_them_down_and_moves_nothing_else():
+    spiky, spots = spiky_ball()
+    out, note = run(spiky.copy(), "remove_spikes", {})
+    assert "12 spikes" in note
+    assert np.linalg.norm(out.vertices, axis=1).max() < 20.05
+    moved = np.abs(out.vertices - spiky.vertices).max(axis=1) > 1e-9
+    assert moved[spots].all() and moved.sum() < 12 * 8  # each spike and the points touching it
+    dents = ball()
+    points = dents.vertices.copy()
+    points[spots] -= dents.vertex_normals[spots] * 4
+    out, _ = run(trimesh.Trimesh(points, dents.faces, process=False), "remove_spikes", {})
+    assert np.linalg.norm(out.vertices, axis=1).min() > 19.9  # pits count as spikes too
+
+
+def test_remove_spikes_gentle_takes_only_the_tall_ones():
+    low, _ = spiky_ball(height=2.5)
+    assert "No spikes" in run(low.copy(), "remove_spikes", {"strength": "gentle"})[1]
+    assert "12 spikes" in run(low.copy(), "remove_spikes", {"strength": "standard"})[1]
+
+
+@pytest.mark.parametrize("strength", ["gentle", "standard"])
+def test_remove_spikes_leaves_real_corners_and_grain_alone(strength):
+    box = trimesh.creation.box((30, 20, 10))
+    fine = trimesh.Trimesh(*trimesh.remesh.subdivide_to_size(box.vertices, box.faces, 1.5), process=True)
+    grainy = ball()
+    grainy.vertices = grainy.vertices + np.random.default_rng(2).normal(0, 0.15, grainy.vertices.shape)
+    for model in (box, fine, grainy):
+        out, note = run(model.copy(), "remove_spikes", {"strength": strength})
+        assert "No spikes" in note and np.allclose(out.vertices, model.vertices)
+
+
+@pytest.mark.parametrize("where, low, high", [
+    ("centre", (-5, -10, -15), (5, 10, 15)),
+    ("corner", (0, 0, 0), (10, 20, 30)),
+    ("bottom_centre", (-5, -10, 0), (5, 10, 30)),
+])
+def test_set_origin_puts_the_chosen_spot_at_zero(where, low, high):
+    box = trimesh.creation.box((10, 20, 30))
+    box.apply_translation((7, -3, 12))
+    out, _ = run(box, "set_origin", {"where": where})
+    assert np.allclose(out.bounds, [low, high])
+
+
 def test_repair_wound_leaves_the_far_side_alone():
     rough = holed_ball()
     rough.vertices = rough.vertices + np.random.default_rng(0).normal(0, 0.15, rough.vertices.shape)

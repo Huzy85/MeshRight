@@ -264,3 +264,86 @@ def test_rebuild_as_a_clean_part_replaces_a_scan_and_undo_works(page, tmp_path):
     assert "CAD score" in page.inner_text("#status")
     page.click("#undo")
     page.wait_for_function("before => document.querySelector('#corner-tris').textContent === before", arg=before)
+
+
+def open_advanced(page, mesh, tmp_path, name="part.stl"):
+    skip_printer(page)
+    page.set_input_files("#file-input", str(save(mesh, tmp_path, name)))
+    page.wait_for_selector("#card:not([hidden])")
+    page.wait_for_selector("#card-body button")
+    page.click("[data-mode=advanced]")
+    page.wait_for_selector("[data-tool=fill_curved]", state="visible")
+
+
+def test_fill_holes_says_how_many_it_will_fill_before_you_run_it(page, tmp_path):
+    from .test_scan_tools_nov import two_hole_ball
+
+    open_advanced(page, two_hole_ball(), tmp_path)
+    page.click("[data-tool=fill_curved]")
+    page.wait_for_selector("#tool-live:not([hidden])")
+    assert "all 2 holes" in page.inner_text("#tool-live")
+    page.click("#tool-fields [role=radio]:has-text('20 mm')")
+    page.wait_for_function("document.querySelector('#tool-live').textContent.includes('Fills 1 of 2 holes')")
+    # Custom shows the exact number and it still drives the count.
+    page.click("#tool-fields [role=radio]:has-text('Custom')")
+    page.fill("#tool-fields [data-param=max_hole_mm]", "1")
+    page.wait_for_function("document.querySelector('#tool-live').textContent.includes('Nothing would be filled')")
+    page.click("#tool-fields [role=radio]:has-text('20 mm')")
+    page.click("#tool-dialog button[value=apply]")
+    page.wait_for_function("document.querySelector('#status').textContent.includes('wider than 20 mm')", timeout=60000)
+
+
+def test_fill_holes_can_leave_the_round_ones_open(page, tmp_path):
+    from .test_scan_tools_nov import ball_with_holes, round_hole, torn_hole
+
+    open_advanced(page, ball_with_holes(round_hole, torn_hole), tmp_path)
+    page.click("[data-tool=fill_curved]")
+    page.wait_for_selector("#tool-live:not([hidden])")
+    assert "all 2 holes" in page.inner_text("#tool-live")
+    assert not page.is_checked("#tool-options [data-param=keep_round]")  # off unless asked for
+    page.check("#tool-options [data-param=keep_round]")
+    page.wait_for_function("document.querySelector('#tool-live').textContent.includes('1 of those left open is round')")
+    assert "Fills 1 of 2 holes" in page.inner_text("#tool-live")
+    assert "torn rim. Repair a wound" in page.inner_text("#tool-live")  # the hint comes before the patch
+    page.click("#tool-dialog button[value=apply]")
+    page.wait_for_function("document.querySelector('#status').textContent.includes('1 round')", timeout=60000)
+    assert "Repair a wound" in page.inner_text("#status")
+
+
+def test_remove_spikes_has_a_button_and_reports_what_moved(page, tmp_path):
+    from .test_scan_tools_nov import spiky_ball
+
+    open_advanced(page, spiky_ball()[0], tmp_path)
+    page.click("[data-tool=remove_spikes]")
+    page.wait_for_selector("#tool-dialog[open]")
+    page.click("#tool-dialog button[value=apply]")
+    page.wait_for_function("document.querySelector('#status').textContent.includes('12 spikes')", timeout=60000)
+    page.click("#undo")
+
+
+def test_even_out_triangles_shows_before_and_after_side_by_side(page, tmp_path):
+    import trimesh
+
+    open_advanced(page, trimesh.creation.icosphere(subdivisions=5, radius=30), tmp_path, "ball.stl")
+    assert page.is_hidden("#compare")
+    page.click("[data-tool=remesh]")
+    page.wait_for_selector("#tool-dialog[open]")
+    page.click("#tool-dialog button[value=apply]")
+    page.wait_for_selector("#compare:not([hidden])", timeout=120000)
+    assert "20,480 triangles" in page.inner_text("#compare-before-count")
+    assert "triangles" in page.inner_text("#compare-change")
+    assert page.get_attribute("#compare-after", "src").startswith("data:image/png")
+    # The panel must not cover Undo, and it goes away with the change it described.
+    page.click("#undo")
+    page.wait_for_selector("#compare", state="hidden")
+
+
+def test_purpose_cards_open_their_tools(page, tmp_path):
+    import trimesh
+
+    open_advanced(page, trimesh.creation.icosphere(subdivisions=3, radius=30), tmp_path, "ball.stl")
+    assert page.locator(".purpose .card").count() == 3
+    page.click(".purpose [data-tool=scan_to_print]")
+    page.wait_for_selector("#tool-dialog[open]")
+    assert page.inner_text("#tool-title") == "Scan to print"
+    assert page.locator("#tool-fields [role=radio][aria-checked=true]").inner_text() == "Standard"

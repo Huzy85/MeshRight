@@ -1085,3 +1085,31 @@ body[data-mode="advanced"].panel-hidden #panel { display: none; }
 .outline-view { margin-top: 12px; height: 260px; display: grid; place-items: center; padding: 10px; border-radius: 12px; background: #ffffff; border: 1px solid var(--separator); }
 .outline-view img { max-width: 100%; max-height: 240px; }
 .outline-view img:not([src]) { visibility: hidden; }
+
+/* named choices in a tool's settings, with Custom for an exact number */
+#tool-fields:has(.levels) { grid-template-columns: minmax(0, 1fr); }
+#tool-fields:has(.levels) > label.field { max-width: 220px; }
+.field.levels .segmented { display: flex; flex-wrap: wrap; }
+.field.levels .segmented button { white-space: nowrap; }
+.field.levels .exact { max-width: 160px; margin-top: 4px; }
+.field.levels .exact[hidden] { display: none; }
+.live { margin: 12px 0 0; padding: 8px 10px; border-radius: 9px; background: var(--fill); font-size: 13px; }
+
+/* purpose cards at the top of Scan repair */
+.purpose { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+.purpose .card { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 6px; border-radius: 12px; background: var(--fill); text-align: center; }
+.purpose .card:hover { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.purpose .card svg { width: 56px; height: 42px; fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.purpose .card strong { font-size: 13px; font-weight: 600; }
+.purpose .card span { font-size: 11px; color: var(--secondary); line-height: 1.25; }
+
+/* before and after, side by side */
+#compare { position: absolute; left: 12px; bottom: 72px; z-index: 6; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; padding: 10px; border-radius: 14px; background: var(--surface-solid); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25); max-width: min(440px, calc(100% - 32px)); }
+#compare[hidden] { display: none; }
+#compare figure { margin: 0; }
+#compare img { display: block; width: 100%; height: auto; border-radius: 9px; background: var(--fill); }
+#compare figcaption { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 12px; color: var(--secondary); }
+#compare figcaption b { color: var(--text); font-weight: 600; }
+#compare p { margin: 0; align-self: center; font-size: 13px; }
+#compare button { justify-self: end; }
+#tool-fields:not(:empty) + #tool-options { margin-top: 10px; }

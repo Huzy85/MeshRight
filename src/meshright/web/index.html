@@ -273,6 +273,12 @@
         <button type="button" id="tool-bar-undo">Remove last</button>
         <button type="button" id="tool-bar-cancel">Cancel</button>
       </div>
+      <div id="compare" hidden role="group" aria-label="Before and after">
+        <figure><img id="compare-before" alt="The model before the change"><figcaption>Before<b id="compare-before-count"></b></figcaption></figure>
+        <figure><img id="compare-after" alt="The model after the change"><figcaption>After<b id="compare-after-count"></b></figcaption></figure>
+        <p id="compare-change"></p>
+        <button type="button" id="compare-close" aria-label="Close before and after">Close</button>
+      </div>
       <canvas id="photo-thumb" hidden aria-label="Your photo with the spots you clicked"></canvas>
       <div id="pick-bar" class="pill-bar top" hidden>
         <span id="pick-text">Click 3 or more spots that should touch the bed</span>
@@ -407,9 +413,23 @@
 
         <section id="sec-scan">
           <h2>Scan repair</h2>
+          <div class="purpose">
+            <button type="button" class="card" data-tool="scan_to_print" title="One step for a raw scan: removes the scan table, smooths the surface, trims the triangle count and closes the model">
+              <svg viewBox="0 0 64 48" aria-hidden="true"><path d="M26 4h12v8l-6 7-6-7z"/><path d="M14 26h36M12 33h40M10 40h44"/></svg>
+              <strong>Print it</strong><span>Clean a raw scan in one go</span>
+            </button>
+            <button type="button" class="card" data-tool="prepare_for_cad" title="Cuts the triangle count to what a CAD program can convert, stands the model square and sets it on zero">
+              <svg viewBox="0 0 64 48" aria-hidden="true"><path d="M20 14l14-6 14 6v18l-14 6-14-6z"/><path d="M20 14l14 6 14-6M34 20v18"/><path d="M10 12v22M7 12h6M7 34h6"/></svg>
+              <strong>Into CAD</strong><span>Light and square for FreeCAD</span>
+            </button>
+            <button type="button" class="card" data-tool="repair_wound" title="For a ragged hole where a piece is missing: smooths the rim of the hole only, then fills it">
+              <svg viewBox="0 0 64 48" aria-hidden="true"><path d="M40 9a16 16 0 1 1-12 1"/><path d="M28 10l4 5-3 4 5 3" stroke-dasharray="3 3"/><path d="M32 4v6M29 7h6"/></svg>
+              <strong>Mend a break</strong><span>Fill a ragged hole</span>
+            </button>
+          </div>
           <div class="row">
-            <button type="button" class="soft" data-tool="scan_to_print" title="One step for a raw scan: removes the scan table, smooths the surface, trims the triangle count and closes the model">Scan to print</button>
             <button type="button" class="soft" data-tool="remove_base" title="Cuts away the table or turntable the scanner picked up under the object, and closes the bottom">Remove scan table</button>
+            <button type="button" class="soft" data-tool="remove_spikes" title="Presses down the sharp needles a scanner leaves. Nothing else moves.">Remove spikes</button>
           </div>
           <div class="row">
             <button type="button" class="soft" data-tool="smooth_scan" title="Takes the grainy noise off a scanned surface">Smooth scan</button>
@@ -444,6 +464,9 @@
           <div class="row">
             <button type="button" class="soft" data-tool="prepare_for_cad" title="Cuts the triangle count to what a CAD program can convert, stands the model square on its flat faces and puts the origin under its middle">Prepare for CAD</button>
             <button type="button" class="soft" data-tool="measure_for_cad" title="Lists the overall size, where each flat face sits, and every round hole and shaft with its diameter and centre. Nothing is changed.">Measure for CAD</button>
+          </div>
+          <div class="row">
+            <button type="button" class="soft" data-tool="set_origin" title="Moves the model so its middle, its lowest corner or the middle of its underside sits at zero">Set origin</button>
           </div>
           <div class="row">
             <button type="button" class="soft" data-tool="check_for_cad" title="Scores out of 100 how well this model can be turned into a clean CAD part, and says what to do if it cannot. Nothing is changed.">CAD check</button>
@@ -809,6 +832,7 @@
       <p class="sub" id="tool-sub"></p>
       <div class="fields one" id="tool-fields"></div>
       <ul class="options" id="tool-options"></ul>
+      <p class="live" id="tool-live" role="status" hidden></p>
       <p class="hint" id="tool-hint" hidden></p>
       <div class="dialog-actions">
         <button type="submit" value="apply" class="primary" id="tool-apply">Apply</button>

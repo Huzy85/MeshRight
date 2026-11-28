@@ -763,6 +763,7 @@ async function change(path, body, receipt, busyText) {
   // The brush does not depend on the shape, so it stays on between strokes
   // and through undo.
   exitModes({ keepBrush: true });
+  hideCompare();
   setBusy(true);
   if (busyText) showStatus(busyText, 'busy');
   try {
@@ -792,6 +793,7 @@ const BUSY_TEXT = {
   scan_to_print: 'Cleaning up the scan…',
   remove_base: 'Removing the scan table…',
   smooth_scan: 'Smoothing…',
+  remove_spikes: 'Looking for spikes…',
   remesh: 'Evening out the triangles. A big model can take a minute…',
   fill_curved: 'Filling the holes…',
   repair_wound: 'Repairing the wound…',
@@ -830,7 +832,7 @@ const thumbMaterials = [
 let thumbRenderer = null;
 
 // A small picture of the model resting with `down` pointing at the bed.
-function renderThumb(down) {
+function renderThumb(down, { wire = false } = {}) {
   const w = 240;
   const h = 180;
   if (!thumbRenderer) {
@@ -852,6 +854,12 @@ function renderThumb(down) {
   const turned = new THREE.Group();
   turned.quaternion.setFromUnitVectors(new THREE.Vector3(...down).normalize(), new THREE.Vector3(0, 0, -1));
   for (const material of thumbMaterials) turned.add(new THREE.Mesh(currentGeometry, material));
+  let lines = null;
+  if (wire) {
+    // The triangle edges, so the picture shows how fine the surface is.
+    lines = new THREE.WireframeGeometry(currentGeometry);
+    turned.add(new THREE.LineSegments(lines, new THREE.LineBasicMaterial({ color: 0x1d2a3d, transparent: true, opacity: 0.45 })));
+  }
   const holder = new THREE.Group();
   holder.add(turned);
   const box = new THREE.Box3().setFromObject(turned);
@@ -876,6 +884,7 @@ function renderThumb(down) {
   cam.updateProjectionMatrix();
   thumbRenderer.render(thumbScene, cam);
   bed.geometry.dispose();
+  lines?.dispose();
   return thumbRenderer.domElement.toDataURL('image/png');
 }
 
@@ -2063,9 +2072,10 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mergeSca
 // values come from the server's own list, so the two cannot drift apart.
 const TOOLS = {
   scan_to_print: {
+    compare: true,
     title: 'Scan to print', go: 'Clean up',
     sub: 'Does the usual clean-up of a raw scan in one go: removes the scan table, smooths the surface, trims the triangle count and closes the model so it can be printed.',
-    fields: { target_triangles: { label: 'Triangles to keep', step: 10000, tip: '100,000 suits most prints. More keeps finer detail and makes a bigger file.' } },
+    fields: { target_triangles: { label: 'How much detail to keep', unit: 'triangles', step: 10000, levels: { Light: 50000, Standard: 100000, Fine: 250000 }, tip: 'Standard suits most prints. Fine keeps more surface detail and makes a bigger file.' } },
   },
   remove_base: {
     title: 'Remove scan table', go: 'Remove',
@@ -2077,7 +2087,14 @@ const TOOLS = {
     sub: 'Takes the grainy noise off a scanned surface without shrinking the model.',
     fields: { strength: { label: 'How much', choices: { light: 'Light, keeps the most detail', medium: 'Medium', heavy: 'Heavy, cleanest surface' } } },
   },
+  remove_spikes: {
+    title: 'Remove spikes', go: 'Remove',
+    sub: 'Presses down the sharp needles a scanner leaves where it misread the surface. Only each spike and the points touching it move. Everything else stays exactly where it is.',
+    fields: { strength: { label: 'Which spikes', choices: { standard: 'Standard', gentle: 'Gentle, only the tallest needles' } } },
+    hint: 'A real point as sharp as a needle counts as a spike too. For an all-over grainy surface use Smooth scan.',
+  },
   remesh: {
+    compare: true,
     title: 'Even out triangles', go: 'Even out',
     sub: 'Rebuilds the surface from triangles that are all about the same size. The shape stays the same. Sculpting and smoothing work better afterwards.',
     fields: { target_triangles: { label: 'Triangles to aim for', step: 5000 } },
@@ -2087,14 +2104,22 @@ const TOOLS = {
   fill_curved: {
     title: 'Fill holes', go: 'Fill',
     sub: 'Fills holes with patches that follow the curve of the surface around them, so a hole in a rounded part gets a rounded patch and not a flat lid.',
-    fields: { max_hole_edges: { label: 'Biggest hole to fill', unit: 'edges', step: 10, tip: 'Counted in edges round the rim of the hole. Raise it to fill bigger holes. Keep it low to leave openings that are meant to be there.' } },
+    fields: { max_hole_mm: { label: 'Fill holes up to', unit: 'mm', step: 1, levels: { 'Any size': 0, '5 mm': 5, '20 mm': 20, '50 mm': 50 }, tip: 'Holes wider than this are left open. Use it to keep openings that are meant to be there.' } },
+    options: { keep_round: 'Leave round holes open (screw holes, bores)' },
+    fixed: { max_hole_edges: 1000 },
+    live: holeLine,
+  },
+  set_origin: {
+    title: 'Set origin', go: 'Move',
+    sub: 'Moves the model so a chosen spot sits at zero on every axis. Handy before measuring it or taking it into CAD. The shape does not change.',
+    fields: { where: { label: 'Spot to put at zero', choices: { bottom_centre: 'Middle of the underside', centre: 'Middle of the model', corner: 'Lowest left front corner' } } },
   },
   repair_wound: {
     title: 'Repair a wound', go: 'Repair',
     sub: 'For a ragged hole where a piece broke off or the scanner missed a patch. Smooths the rim of the hole only, then fills it. The rest of the model is not moved.',
     fields: {
-      smooth_passes: { label: 'Rim smoothing', unit: 'passes', step: 1, tip: 'More passes tidy a rougher rim. 0 fills the hole without smoothing.' },
-      max_hole_edges: { label: 'Biggest hole to fill', unit: 'edges', step: 10, tip: 'Counted in edges round the rim of the hole.' },
+      smooth_passes: { label: 'Rim smoothing', unit: 'passes', step: 1, levels: { None: 0, Light: 4, Standard: 8, Strong: 15 }, tip: 'Stronger smoothing tidies a rougher rim. None fills the hole without smoothing.' },
+      max_hole_edges: { label: 'Biggest hole to fill', unit: 'edges', step: 10, levels: { Small: 150, Medium: 600, Large: 2000 }, tip: 'Raise it if the hole is not being filled. Custom counts the edges round the rim of the hole.' },
     },
   },
   symmetry_repair: {
@@ -2110,6 +2135,7 @@ const TOOLS = {
   },
   curvature_map: { title: 'Curvature map' },
   prepare_for_cad: {
+    compare: true,
     title: 'Prepare for CAD', go: 'Prepare',
     sub: 'Gets the model ready to open in a CAD program such as FreeCAD: fewer triangles, standing square on its flat faces, sitting on zero with the origin under its middle. Afterwards use Export, then bring the file into your CAD program as a mesh.',
     fields: { triangles: { label: 'Triangles to keep', step: 500, tip: 'CAD programs turn every triangle into a face. About 10,000 keeps them quick.' } },
@@ -2166,8 +2192,38 @@ function showNote(title, text) {
   $('note-dialog').showModal();
 }
 
+// Before and after, side by side, for the tools that change the triangle count.
+function compareShot() {
+  return { image: renderThumb([0, 0, -1], { wire: true }), triangles: lastState.stats.triangles };
+}
+
+function showCompare(before, after) {
+  $('compare-before').src = before.image;
+  $('compare-after').src = after.image;
+  $('compare-before-count').textContent = `${fmt(before.triangles, 0)} triangles`;
+  $('compare-after-count').textContent = `${fmt(after.triangles, 0)} triangles`;
+  const change = before.triangles ? Math.round((after.triangles / before.triangles - 1) * 100) : 0;
+  $('compare-change').textContent = change === 0 ? 'Same triangle count' : `${Math.abs(change)}% ${change < 0 ? 'fewer' : 'more'} triangles`;
+  $('compare').hidden = false;
+}
+
+function hideCompare() {
+  $('compare').hidden = true;
+}
+
+$('compare-close').addEventListener('click', hideCompare);
+
+async function runCompared(action, params) {
+  const before = compareShot();
+  const done = await runAction(action, params);
+  // Nothing to compare when the tool left the triangle count alone.
+  if (done && lastState && currentGeometry && lastState.stats.triangles !== before.triangles) showCompare(before, compareShot());
+  return done;
+}
+
 function runTool(action, params) {
   const tool = TOOLS[action];
+  if (tool?.compare && lastState && currentGeometry) return runCompared(action, params);
   if (!tool?.note) return runAction(action, params);
   // The answer is several lines long, so it gets a dialog and not the status line.
   return change('action', { action, params }, (state) => {
@@ -2176,6 +2232,94 @@ function runTool(action, params) {
     if (text) showNote(tool.title, text);
     return null;
   }, BUSY_TEXT[action]);
+}
+
+// A row of named choices that stand for a number, with Custom for an exact one.
+function levelField(name, f, p) {
+  const box = document.createElement('div');
+  box.className = 'field levels';
+  if (f.tip) box.title = f.tip;
+  const span = document.createElement('span');
+  span.textContent = f.label;
+  const group = document.createElement('div');
+  group.className = 'segmented';
+  group.setAttribute('role', 'radiogroup');
+  group.setAttribute('aria-label', f.label);
+  const exact = document.createElement('label');
+  exact.className = 'field exact';
+  const input = document.createElement('input');
+  input.type = 'number';
+  if (p.minimum != null) input.min = p.minimum;
+  if (p.maximum != null) input.max = p.maximum;
+  input.step = f.step ?? 1;
+  input.dataset.param = name;
+  input.setAttribute('aria-label', `${f.label}, exact value`);
+  exact.append(input);
+  if (f.unit) {
+    const em = document.createElement('em');
+    em.textContent = f.unit;
+    exact.append(em);
+  }
+  const values = Object.values(f.levels);
+  const start = values.includes(p.default) ? p.default : values[Math.min(1, values.length - 1)];
+  input.value = start;
+  exact.hidden = true;
+  const pick = (button, value) => {
+    for (const b of group.children) b.setAttribute('aria-checked', String(b === button));
+    exact.hidden = value !== null;
+    if (value !== null) input.value = value;
+    else input.focus();
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  for (const [text, value] of [...Object.entries(f.levels), ['Custom', null]]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = text;
+    button.setAttribute('role', 'radio');
+    button.setAttribute('aria-checked', String(value === start));
+    button.addEventListener('click', () => pick(button, value));
+    group.append(button);
+  }
+  box.append(span, group, exact);
+  return box;
+}
+
+// Says how many holes the chosen size will fill, before anything is changed.
+async function holeLine(fields) {
+  const line = $('tool-live');
+  const input = fields.querySelector('[data-param="max_hole_mm"]');
+  const round = $('tool-options').querySelector('[data-param="keep_round"]');
+  const opened = toolOpen;
+  let holes;
+  try {
+    holes = (await request(`api/doc/${docId}/holes`)).holes;
+  } catch {
+    return;  // the tool still works without the count
+  }
+  if (toolOpen !== opened) return;
+  const edges = TOOLS.fill_curved.fixed.max_hole_edges;
+  const say = () => {
+    const limit = Math.max(0, Number(input.value) || 0);
+    const keepRound = !!round?.checked;
+    const fits = (h) => h.edges <= edges && (limit === 0 || h.width_mm <= limit) && !(keepRound && h.round);
+    const yes = holes.filter(fits);
+    const left = holes.filter((h) => !fits(h));
+    const kept = left.filter((h) => keepRound && h.round).length;
+    const many = (n) => `${n} hole${n === 1 ? '' : 's'}`;
+    let text;
+    if (!holes.length) text = 'This model has no holes to fill.';
+    else if (!yes.length) text = `Nothing would be filled. The smallest hole is ${fmt(Math.min(...holes.map((h) => h.width_mm)))} mm across.`;
+    else if (!left.length) text = `Fills ${holes.length === 1 ? 'the only hole' : `all ${holes.length} holes`}. The widest is ${fmt(Math.max(...yes.map((h) => h.width_mm)))} mm across.`;
+    else text = `Fills ${yes.length} of ${many(holes.length)}. Leaves ${left.length} open, the widest ${fmt(Math.max(...left.map((h) => h.width_mm)))} mm across.`;
+    if (holes.length && keepRound) text += kept ? ` ${kept} of those left open ${kept === 1 ? 'is' : 'are'} round.` : ' None of the holes is round.';
+    const torn = yes.filter((h) => h.ragged).length;
+    if (torn) text += ` ${torn === 1 ? (yes.length === 1 ? 'The hole it fills has' : 'One has') : `${torn} have`} a torn rim. Repair a wound gives a smoother patch on ${torn === 1 ? 'that one' : 'those'}.`;
+    line.textContent = text;
+    line.hidden = false;
+  };
+  input.addEventListener('input', say);
+  round?.addEventListener('change', say);
+  say();
 }
 
 async function openTool(action, extra = {}) {
@@ -2208,6 +2352,10 @@ async function openTool(action, extra = {}) {
     const span = document.createElement('span');
     span.textContent = f.label;
     let input;
+    if (f.levels) {
+      fields.append(levelField(name, f, p));
+      continue;
+    }
     if (f.choices) {
       input = document.createElement('select');
       for (const [value, text] of Object.entries(f.choices)) input.add(new Option(text, value));
@@ -2243,7 +2391,9 @@ async function openTool(action, extra = {}) {
     li.append(label);
     options.append(li);
   }
+  $('tool-live').hidden = true;
   toolOpen = { action, extra };
+  if (tool.live) tool.live(fields);
   $('tool-dialog').showModal();
 }
 
@@ -2256,7 +2406,7 @@ $('tool-dialog').addEventListener('close', () => {
     stopSpots();
     return;
   }
-  const params = { ...open.extra };
+  const params = { ...TOOLS[open.action].fixed, ...open.extra };
   for (const el of $('tool-dialog').querySelectorAll('[data-param]')) {
     if (el.type === 'checkbox') params[el.dataset.param] = el.checked;
     else if (el.tagName === 'SELECT') params[el.dataset.param] = el.value;
