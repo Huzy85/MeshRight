@@ -236,3 +236,31 @@ def test_outline_drawing_needs_a_model_first(page):
     skip_printer(page)
     page.click("[data-mode=advanced]")
     assert page.is_hidden("#outline-start") or page.is_disabled("#outline-start")
+
+
+def test_cad_check_gives_a_score_and_changes_nothing(page, tmp_path):
+    open_plate(page, tmp_path)
+    triangles = page.inner_text("#corner-tris")
+    page.click("[data-tool=check_for_cad]")
+    page.wait_for_selector("#note-dialog[open]", timeout=120000)
+    said = page.inner_text("#note-text")
+    assert "CAD score: 100 out of 100" in said and "Yes, this part can be rebuilt reliably" in said
+    assert page.inner_text("#corner-tris") == triangles
+
+
+def test_rebuild_as_a_clean_part_replaces_a_scan_and_undo_works(page, tmp_path):
+    from .test_cad import scan_of_plate, tilted
+
+    skip_printer(page)
+    page.set_input_files("#file-input", str(save(tilted(scan_of_plate(0.05), 9), tmp_path, "scan.stl")))
+    page.wait_for_selector("#card:not([hidden])")
+    page.wait_for_selector("#card-body button")
+    page.click("[data-mode=advanced]")
+    run_tool(page, "prepare_for_cad")
+    before = page.inner_text("#corner-tris")
+    page.click("[data-tool=rebuild_for_cad]")
+    page.wait_for_function(
+        "before => document.querySelector('#corner-tris').textContent !== before", arg=before, timeout=120000)
+    assert "CAD score" in page.inner_text("#status")
+    page.click("#undo")
+    page.wait_for_function("before => document.querySelector('#corner-tris').textContent === before", arg=before)

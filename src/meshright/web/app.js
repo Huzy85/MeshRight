@@ -805,6 +805,8 @@ const BUSY_TEXT = {
   make_mold: 'Building the mold. This can take a minute…',
   prepare_for_cad: 'Getting the model ready for CAD…',
   measure_for_cad: 'Measuring flat faces and round holes…',
+  check_for_cad: 'Checking whether this can become a CAD part…',
+  rebuild_for_cad: 'Rebuilding it as a clean part…',
   combine_models: 'Combining…',
   cut_in_two: 'Cutting…',
   hollow: 'Hollowing…',
@@ -2114,6 +2116,8 @@ const TOOLS = {
     hint: 'Close any holes first (Make Solid) if you want a solid body in CAD and not a hollow skin.',
   },
   measure_for_cad: { title: 'Measure for CAD', note: true },
+  check_for_cad: { title: 'CAD check', note: true },
+  rebuild_for_cad: { title: 'Rebuild as a clean part' },
   analyse_mold: {
     title: 'Check for a mold', go: 'Check', note: true,
     sub: 'Checks whether the part can be cast in a mold: which way the mold should split, how many pieces it needs and which details would be lost. Nothing on the model is changed.',

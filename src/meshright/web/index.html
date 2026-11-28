@@ -446,6 +446,10 @@
             <button type="button" class="soft" data-tool="measure_for_cad" title="Lists the overall size, where each flat face sits, and every round hole and shaft with its diameter and centre. Nothing is changed.">Measure for CAD</button>
           </div>
           <div class="row">
+            <button type="button" class="soft" data-tool="check_for_cad" title="Scores out of 100 how well this model can be turned into a clean CAD part, and says what to do if it cannot. Nothing is changed.">CAD check</button>
+            <button type="button" class="soft" data-tool="rebuild_for_cad" title="Replaces a scanned mechanical part with a clean version drawn from straight edges, true circles and round holes, and reports how closely it matches the scan">Rebuild as a clean part</button>
+          </div>
+          <div class="row">
             <button type="button" class="soft" id="outline-start" title="Saves the flat outline of the model at any height as a DXF or SVG drawing, to trace and extrude in a CAD program">Outline drawing…</button>
           </div>
           <p class="hint">For scans and broken parts. Scan to print does the usual clean-up in one go. The colour maps are only a view: Undo takes them off, and they are never saved into your file.</p>

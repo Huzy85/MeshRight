@@ -175,10 +175,13 @@ opens a short dialog with plain settings. They are also available through
 
 **Take it into CAD**
 
+![A rough scan of a chain sprocket with a hub and keyway is prepared for CAD, gets a CAD score of 100 out of 100, and is rebuilt as a clean part of 3,176 triangles](docs/cad.gif)
+
 A scan is a skin of triangles. A CAD program wants sketches and solids. These
-three tools, under **Scan repair** in Advanced mode, close most of that gap
+five tools, under **Scan repair** in Advanced mode, close most of that gap
 for mechanical parts. They do not turn a scan into an editable CAD model by
-themselves, and they do not suit organic shapes such as figures.
+themselves. They do not suit organic shapes such as figures, and CAD check
+tells you when a model is one of those.
 
 - **Prepare for CAD**: cuts the triangle count to a number a CAD program can
   convert (10,000 unless you choose another), stands the part square on its
@@ -194,12 +197,28 @@ themselves, and they do not suit organic shapes such as figures.
   the top, front or side, and saves the outline as DXF or SVG in millimetres.
   Round holes are saved as true circles. Open it in a CAD sketch and extrude.
   If the program asks for units, choose mm.
+- **CAD check**: scores out of 100 how well the model can be turned into a
+  clean CAD part. MeshRight redraws the part from outlines and round holes,
+  lays the result over the model and measures how closely the two match.
+  95 or more means it can be rebuilt reliably. A lower score says where the
+  mismatch is. For a curved, organic shape it explains why sculpting software
+  such as Blender is the better tool. Nothing is changed.
+- **Rebuild as a clean part**: replaces a scanned mechanical part, such as a
+  bracket, a flange or the sprocket in the clip above, with a clean version
+  made of straight edges, true circles and round holes, and reports the match
+  with the scan in millimetres. Steps, bosses, hubs, keyways and holes drilled
+  in from the side are rebuilt. Slopes in more than one direction, rounded
+  edges and holes at an angle are not, and CAD check says where they are. It
+  refuses when the match would be poor. The result is a clean mesh, not yet a
+  STEP file.
 
 Tested with FreeCAD 1.1.4 and Bambu Studio 2.08.02. In FreeCAD the DXF and
 the SVG open at true size with closed outlines and round holes as real
 circles, and extrude to a solid. The prepared model converts to a closed solid
 there and saves as STEP. Bambu Studio slices the prepared model with no
-warning. Other CAD programs have not been tested.
+warning. CAD check and Rebuild as a clean part are checked by MeshRight's own
+tests against parts of known size. Their output has not been opened in a CAD
+program yet. Other CAD programs have not been tested.
 
 ## Ask AI
 

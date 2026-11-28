@@ -1582,3 +1582,42 @@ def measure_for_cad(mesh):
         return mesh, cad.describe(cad.measure(mesh))
     except cad.CadError as exc:
         raise ActionError(str(exc)) from exc
+
+
+@action(
+    "check_for_cad",
+    "CAD check",
+    "Says whether this model can be turned into a clean CAD part, with a score out of 100. "
+    "MeshRight redraws the part from outlines and round holes, lays the result over the model and measures "
+    "how closely the two match. It lists the steps it used, says where any mismatch is, and for curved, "
+    "organic shapes explains why sculpting software is the better tool. Nothing is changed.",
+    [],
+)
+def check_for_cad(mesh):
+    from . import cad, rebuild
+
+    try:
+        return mesh, rebuild.check(mesh)["text"]
+    except cad.CadError as exc:
+        raise ActionError(str(exc)) from exc
+
+
+@action(
+    "rebuild_for_cad",
+    "Rebuild as a clean part",
+    "Replaces a scanned mechanical part with a clean version drawn from straight edges, true circles and "
+    "round holes, and reports how closely it matches the scan. It suits plates, brackets and blocky parts. "
+    "It refuses when the match would be poor, so run CAD check first if you are not sure. "
+    "The model must be closed and standing square: run Make Solid and Prepare for CAD first.",
+    [],
+)
+def rebuild_for_cad(mesh):
+    from . import cad, rebuild
+
+    try:
+        found = rebuild.check(mesh)
+    except cad.CadError as exc:
+        raise ActionError(str(exc)) from exc
+    if found["verdict"] == "no":
+        raise ActionError("Not rebuilt, the model is unchanged. " + found["text"])
+    return found["made"].mesh, found["text"]

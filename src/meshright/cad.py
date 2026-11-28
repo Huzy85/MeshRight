@@ -778,10 +778,11 @@ def round_features(mesh: trimesh.Trimesh, flats: list[Flat] | None = None) -> li
             return _match(cut(level)[0], cx, cy, r) is not None
 
         gap = span / LEVELS
-        for g in groups:
-            cx, cy, r = g["path"].circle
+
+        def one(path: Path, seen_at: list[float]) -> Round | None:
+            cx, cy, r = path.circle
             ends = []
-            for inside, step in ((min(g["levels"]), -gap), (max(g["levels"]), gap)):
+            for inside, step in ((min(seen_at), -gap), (max(seen_at), gap)):
                 outside = float(np.clip(inside + step, low, high))
                 # Walk out while the circle is still there, then close in on its end.
                 while low < outside < high and seen(outside, cx, cy, r):
@@ -795,7 +796,7 @@ def round_features(mesh: trimesh.Trimesh, flats: list[Flat] | None = None) -> li
                 ends.append((inside + outside) / 2)
             start, end = ends
             if end - start < max(0.2 * _small(mesh), 0.02 * r):
-                continue
+                return None
             # A ball or a cone also shows circles, but its wall leans.
             leaning = False
             hole_votes = []
@@ -809,8 +810,26 @@ def round_features(mesh: trimesh.Trimesh, flats: list[Flat] | None = None) -> li
                 hole_votes.append(inward)
                 leaning |= abs(lean) > ROUND_LEAN
             if leaning or not hole_votes:
+                return None
+            return Round(axis, sum(hole_votes) * 2 > len(hole_votes), 2 * r, (cx, cy), start - low, end - low)
+
+        for g in groups:
+            whole = one(g["path"], g["levels"])
+            if whole is not None:
+                found.append(whole)
                 continue
-            found.append(Round(axis, sum(hole_votes) * 2 > len(hole_votes), 2 * r, (cx, cy), start - low, end - low))
+            # A hole across a tube is seen in both walls and not in between:
+            # each unbroken run of cuts is then a hole of its own.
+            cx, cy, r = g["path"].circle
+            seen_at = sorted(g["levels"])
+            runs = [[seen_at[0]]]
+            for a, b in zip(seen_at, seen_at[1:]):
+                if seen((a + b) / 2, cx, cy, r):
+                    runs[-1].append(b)
+                else:
+                    runs.append([b])
+            if len(runs) > 1:
+                found.extend(part for part in (one(g["path"], run) for run in runs) if part is not None)
     found.sort(key=lambda f: (-f.diameter * f.length))
     return found[:ROUND_MOST]
 
