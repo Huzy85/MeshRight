@@ -209,7 +209,7 @@ def test_curvature_map_colours_convex_orange_concave_blue():
     colors = mesh.visual.vertex_colors
     # Convex sphere should be mostly orange (R > B)
     assert colors[:, 0].mean() > colors[:, 2].mean()
-    assert "convex" in receipt.lower() or "concave" in receipt.lower()
+    assert "bumps" in receipt.lower() and "dents" in receipt.lower()
 
 
 def test_curvature_map_detects_concave_dent():
@@ -274,7 +274,7 @@ def test_repair_wound_closes_missing_piece():
     result, note = run_action(broken, "repair_wound")
     assert result.is_watertight
     assert result.volume / sphere.volume > 0.90
-    assert "wound" in note.lower() or "boundary" in note.lower()
+    assert "filled 1 of 1" in note.lower() and "boundary" not in note.lower()
 
 
 def test_repair_wound_already_closed_is_safe():
@@ -288,7 +288,7 @@ def test_photo_repair_bad_base64_raises():
     """photo_repair with invalid base64 should raise ActionError."""
     from meshright.actions import ActionError
     sphere = trimesh.creation.icosphere(subdivisions=3, radius=20.0)
-    with pytest.raises(ActionError, match="base64"):
+    with pytest.raises(ActionError, match="photo could not be read"):
         run_action(sphere, "photo_repair", {
             "photo_data": "not-valid-base64!!!",
             "pts2d": "0,0,1,1,2,2,3,3",
@@ -325,7 +325,7 @@ def test_remesh_changes_triangle_count():
     sphere = trimesh.creation.icosphere(subdivisions=5, radius=20.0)  # 20480 faces
     result, note = run_action(sphere, "remesh", {"target_triangles": 5000, "smooth": False})
     assert 1000 <= len(result.faces) <= 30000
-    assert "→" in note
+    assert "20,480 became" in note and "→" not in note
 
 
 def test_remesh_preserves_volume():

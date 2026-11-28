@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Scan repair tools have buttons.** Fourteen tools that only the AI assistant and scripts could reach are now in the browser, under Scan repair in Advanced mode: Scan to print, Remove scan table, Smooth scan, Even out triangles, Fill holes, Repair a wound, Mirror repair, Photo repair, Join a broken piece, Polish seam, Rebuild a broken end, Curvature map, Repair accuracy, Check for a mold and Make a mold.
+- **Photo repair uses the photo.** It fills only the holes the photo shows as solid, leaves openings the photo shows as open, and keeps each patch inside the outline of the part. It works from four clicked spots (six or more is better), and a photo taken with the phone turned sideways lines up correctly.
+- **Polish seam smooths the seam only.** Join a broken piece remembers where the join is, and Polish seam smooths a narrow band along it without moving anything else. When the join is no longer known it says so and rebuilds the whole model.
+- **Repair a wound leaves the rest alone.** It used to smooth the whole model. It now smooths only around the holes it fills.
+- **Even out triangles does what it says.** It rebuilds the surface with triangles of similar size, measures the result and reports honestly when a model did not come out more even. Thin plates stay closed.
+- **Scan to print hits the triangle count.** The count you ask for is applied again after the model is made solid.
+- **Repair accuracy works on a normal install.** It needed an extra package that MeshRight does not install, so it failed for everyone. It now measures the true distance to the original surface with what is already installed.
+- **Plainer messages.** Receipts and tool descriptions no longer use terms such as "watertight", "boundary edges" or "95th percentile".
+- **Undo memory counts colours**, so a colour scan no longer uses more memory than the limit allows.
+- **Batch repair skips an oversized file before copying it to disk.**
+- **Newer printers and apps.** Added Bambu Lab H2S, H2D and H2C and Creality K2, K2 Pro and K2 Plus. Creality Print is found on Linux (Flatpak or AppImage). The AI assistant suggests current OpenAI and Gemini models.
 - **Projects keep their colours.** A colour scan saved as a project, or recovered after a crash, came back grey. It now reopens in colour.
 - **Remove scan table cuts in the right place.** It could mistake a flat part of the object for the table and cut through it. It now finds the widest flat surface at the bottom, cuts cleanly along it, and seals the cut when the model was closed. If the scan was open, the message says the bottom is open and which step closes it.
 - **Photo repair takes phone photos.** The old limit of about 3 MB turned away ordinary 12 megapixel photos. The limit is now about 30 MB, and a photo above 64 megapixels gets a plain message.

@@ -27,6 +27,7 @@ class Slicer:
     mac: tuple[str, ...] = ()       # app bundle names
     linux: tuple[str, ...] = ()     # commands on the PATH
     flatpak: str = ""
+    appimage: tuple[str, ...] = ()  # AppImage file names, globs allowed
 
 
 KNOWN = (
@@ -38,7 +39,8 @@ KNOWN = (
            ("PrusaSlicer.app", "Original Prusa Drivers/PrusaSlicer.app"), ("prusa-slicer",), "com.prusa3d.PrusaSlicer"),
     Slicer("cura", "UltiMaker Cura", ("UltiMaker Cura */UltiMaker-Cura.exe", "Ultimaker Cura */Cura.exe"),
            ("UltiMaker Cura.app", "Ultimaker Cura.app"), ("cura",), "com.ultimaker.cura"),
-    Slicer("creality", "Creality Print", ("Creality/Creality Print*/CrealityPrint.exe",), ("Creality Print.app",)),
+    Slicer("creality", "Creality Print", ("Creality/Creality Print*/CrealityPrint.exe",), ("Creality Print.app",),
+           flatpak="io.github.crealityofficial.CrealityPrint", appimage=("CrealityPrint*.AppImage",)),
 )
 
 
@@ -73,6 +75,13 @@ def locate(slicer: Slicer, platform: str | None = None, env=None, home: Path | N
             for folder in (Path("/var/lib/flatpak/app"), home / ".local/share/flatpak/app"):
                 if (folder / slicer.flatpak).is_dir():
                     return ["flatpak", "run", slicer.flatpak]
+        # A slicer downloaded as a single AppImage file, kept where people
+        # usually keep them. It must be marked as runnable.
+        for folder in (home / "Applications", home / "AppImages", home / ".local/bin", Path("/opt")):
+            for pattern in slicer.appimage:
+                found = sorted(p for p in glob.glob(str(folder / pattern)) if os.access(p, os.X_OK))
+                if found:
+                    return [found[-1]]  # the newest version sorts last
     return None
 
 

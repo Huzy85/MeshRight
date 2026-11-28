@@ -753,6 +753,7 @@ function exitModes({ keepBrush = false } = {}) {
   if (!lassoLayer.hidden) stopErase();
   if (mergeScan) stopMerge();
   if (combineScan) stopCombine();
+  stopSpots();
   $('tip').hidden = true;
 }
 
@@ -787,6 +788,21 @@ const BUSY_TEXT = {
   cleanup: 'Cleaning up…',
   make_solid: 'Rebuilding as a solid…',
   merge_scan: 'Lining up and fusing the scans…',
+  join_piece: 'Joining the piece on…',
+  scan_to_print: 'Cleaning up the scan…',
+  remove_base: 'Removing the scan table…',
+  smooth_scan: 'Smoothing…',
+  remesh: 'Evening out the triangles. A big model can take a minute…',
+  fill_curved: 'Filling the holes…',
+  repair_wound: 'Repairing the wound…',
+  symmetry_repair: 'Rebuilding the damaged side…',
+  photo_repair: 'Matching the photo to the model…',
+  seam_polish: 'Polishing the seam…',
+  extend_break: 'Rebuilding the broken end…',
+  curvature_map: 'Colouring by shape…',
+  deviation_map: 'Measuring how far the repair moved the surface…',
+  analyse_mold: 'Checking the part for a mold…',
+  make_mold: 'Building the mold. This can take a minute…',
   combine_models: 'Combining…',
   cut_in_two: 'Cutting…',
   hollow: 'Hollowing…',
@@ -1916,16 +1932,16 @@ function updateMergeBar() {
   const n = pairs + 1;
   $('merge-text').textContent = onBase
     ? (pairs >= 3
-      ? `${pairs} pairs matched. Add more for a better fit, or Merge.`
+      ? `${pairs} pairs matched. Add more for a better fit, or ${mergeScan?.kind === 'join' ? 'Join' : 'Merge'}.`
       : `Pair ${n} of 3: click a spot on the blue model`)
-    : `Pair ${n}: now click the same spot on the orange scan`;
+    : `Pair ${n}: now click the ${mergeScan?.kind === 'join' ? 'spot it touches on the orange piece' : 'same spot on the orange scan'}`;
   $('merge-do').disabled = pairs < 3 || !onBase;
   $('merge-undo').disabled = mergeBase.length === 0;
 }
 
-async function startMerge(file) {
+async function startMerge(file, kind = 'merge') {
   if (!docId || !content || busy) return;
-  stopPick();
+  exitModes();
   setBusy(true);
   showStatus(`Opening ${file.name}…`, 'busy');
   try {
@@ -1935,13 +1951,15 @@ async function startMerge(file) {
     const res = await fetch(`api/scan/${scan.scan_id}/mesh`);
     if (!res.ok) throw new Error('Could not show the added scan.');
     const geometry = new STLLoader().parse(await res.arrayBuffer());
-    mergeScan = { id: scan.scan_id, name: scan.name };
+    mergeScan = { id: scan.scan_id, name: scan.name, kind };
+    $('merge-do').textContent = kind === 'join' ? 'Join' : 'Merge';
     showAddedScan(geometry);
     mergeBase = [];
     mergeAdded = [];
     $('merge-bar').hidden = false;
     $('status').hidden = true;
-    showTip('merge', TIPS.merge);
+    if (kind === 'join') showTip('join', 'Click three or more spots on the break surface of the blue model, each followed by the spot it touches on the orange piece. Spread them out across the break.');
+    else showTip('merge', TIPS.merge);
     document.body.classList.add('picking');
     updateMergeBar();
   } catch (err) {
@@ -2029,10 +2047,464 @@ $('merge-undo').addEventListener('click', () => {
 });
 $('merge-do').addEventListener('click', () => {
   const params = { scan: mergeScan.id, added_points: mergeAdded, base_points: mergeBase };
+  const action = mergeScan.kind === 'join' ? 'join_piece' : 'merge_scan';
   stopMerge();
-  runAction('merge_scan', params);
+  runAction(action, params);
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mergeScan) stopMerge(); });
+
+// ---------------------------------------------------------------- scan repair tools
+
+// What each tool's settings are called on the page. The limits and starting
+// values come from the server's own list, so the two cannot drift apart.
+const TOOLS = {
+  scan_to_print: {
+    title: 'Scan to print', go: 'Clean up',
+    sub: 'Does the usual clean-up of a raw scan in one go: removes the scan table, smooths the surface, trims the triangle count and closes the model so it can be printed.',
+    fields: { target_triangles: { label: 'Triangles to keep', step: 10000, tip: '100,000 suits most prints. More keeps finer detail and makes a bigger file.' } },
+  },
+  remove_base: {
+    title: 'Remove scan table', go: 'Remove',
+    sub: 'Cuts away the table or turntable the scanner picked up under the object, then closes the bottom.',
+    fields: { margin_mm: { label: 'Cut this far above the table', unit: 'mm', step: 0.1, tip: 'A little clearance so no trace of the table is left on the model.' } },
+  },
+  smooth_scan: {
+    title: 'Smooth scan', go: 'Smooth',
+    sub: 'Takes the grainy noise off a scanned surface without shrinking the model.',
+    fields: { strength: { label: 'How much', choices: { light: 'Light, keeps the most detail', medium: 'Medium', heavy: 'Heavy, cleanest surface' } } },
+  },
+  remesh: {
+    title: 'Even out triangles', go: 'Even out',
+    sub: 'Rebuilds the surface from triangles that are all about the same size. The shape stays the same. Sculpting and smoothing work better afterwards.',
+    fields: { target_triangles: { label: 'Triangles to aim for', step: 5000 } },
+    options: { smooth: 'Smooth lightly afterwards' },
+    hint: 'Very thin walls can be too fine for a low triangle count. MeshRight then uses a plainer method and tells you so.',
+  },
+  fill_curved: {
+    title: 'Fill holes', go: 'Fill',
+    sub: 'Fills holes with patches that follow the curve of the surface around them, so a hole in a rounded part gets a rounded patch and not a flat lid.',
+    fields: { max_hole_edges: { label: 'Biggest hole to fill', unit: 'edges', step: 10, tip: 'Counted in edges round the rim of the hole. Raise it to fill bigger holes. Keep it low to leave openings that are meant to be there.' } },
+  },
+  repair_wound: {
+    title: 'Repair a wound', go: 'Repair',
+    sub: 'For a ragged hole where a piece broke off or the scanner missed a patch. Smooths the rim of the hole only, then fills it. The rest of the model is not moved.',
+    fields: {
+      smooth_passes: { label: 'Rim smoothing', unit: 'passes', step: 1, tip: 'More passes tidy a rougher rim. 0 fills the hole without smoothing.' },
+      max_hole_edges: { label: 'Biggest hole to fill', unit: 'edges', step: 10, tip: 'Counted in edges round the rim of the hole.' },
+    },
+  },
+  symmetry_repair: {
+    title: 'Mirror repair', go: 'Repair',
+    sub: 'For a part that should be the same on both sides. MeshRight finds the mirror line and rebuilds the damaged side as a mirror image of the good side.',
+    fields: { keep: { label: 'Good side', choices: { auto: 'Let MeshRight choose', positive: 'Side A', negative: 'Side B' } } },
+    hint: 'If the wrong side was copied, press Undo and pick the other side.',
+  },
+  seam_polish: {
+    title: 'Polish seam', go: 'Polish',
+    sub: 'Smooths the line where a broken piece was joined back on. Use it straight after Join a broken piece: only a narrow band along the join is touched. After any other step MeshRight no longer knows where the join is and tidies the whole model.',
+    fields: { detail_mm: { label: 'Most the surface may move', unit: 'mm', step: 0.1 } },
+  },
+  curvature_map: { title: 'Curvature map' },
+  analyse_mold: {
+    title: 'Check for a mold', go: 'Check', note: true,
+    sub: 'Checks whether the part can be cast in a mold: which way the mold should split, how many pieces it needs and which details would be lost. Nothing on the model is changed.',
+    fields: {
+      nozzle_mm: { label: 'Nozzle on your printer', unit: 'mm', step: 0.1 },
+      min_wall_mm: { label: 'Thinnest wall to allow', unit: 'mm', step: 0.1 },
+    },
+  },
+  make_mold: {
+    title: 'Make a mold', go: 'Make the mold',
+    sub: 'Builds a printable split mold around the part, with a pouring hole, for casting copies in silicone or resin. Run Check for a mold first to see if the part suits one.',
+    fields: {
+      wall_mm: { label: 'Mould wall thickness', unit: 'mm', step: 0.5, tip: '0 lets MeshRight choose from the size of the part.' },
+      clearance_mm: { label: 'Gap between the halves', unit: 'mm', step: 0.05, tip: 'So the printed halves fit together without sanding.' },
+      nozzle_mm: { label: 'Nozzle on your printer', unit: 'mm', step: 0.1 },
+    },
+    options: { smooth_fine_details: 'Smooth away details too fine to cast', include_clamps: 'Add clamp tabs to hold the halves together' },
+  },
+  extend_break: {
+    title: 'Rebuild a broken end', go: 'Rebuild',
+    sub: 'Grows the missing part forward from the spot you clicked.',
+    fields: { length_mm: { label: 'How much to rebuild', unit: 'mm', step: 0.5 } },
+    options: { follow_curve: 'Follow the bend the part had', taper: 'Follow the way it narrowed or widened' },
+  },
+};
+
+let toolSpecs = null;   // the server's list of actions, fetched once
+let toolOpen = null;    // { action, extra } while the settings dialog is up
+
+async function serverParams(action) {
+  if (!toolSpecs) {
+    const list = await request('api/actions');
+    toolSpecs = Object.fromEntries(list.map((a) => [a.name, a.params]));
+  }
+  return Object.fromEntries((toolSpecs[action] || []).map((p) => [p.name, p]));
+}
+
+function lastReceipt(state) {
+  const steps = state.history.steps;
+  return steps.length ? steps[state.history.position - 1]?.receipt : null;
+}
+
+function showNote(title, text) {
+  $('note-title').textContent = title;
+  $('note-text').textContent = text;
+  $('note-dialog').showModal();
+}
+
+function runTool(action, params) {
+  const tool = TOOLS[action];
+  if (!tool?.note) return runAction(action, params);
+  // The answer is several lines long, so it gets a dialog and not the status line.
+  return change('action', { action, params }, (state) => {
+    const text = lastReceipt(state);
+    $('status').hidden = true;
+    if (text) showNote(tool.title, text);
+    return null;
+  }, BUSY_TEXT[action]);
+}
+
+async function openTool(action, extra = {}) {
+  if (!docId || busy) return;
+  const tool = TOOLS[action];
+  if (!tool.fields && !tool.options) {
+    exitModes();
+    runTool(action, extra);
+    return;
+  }
+  let params;
+  try {
+    params = await serverParams(action);
+  } catch (err) {
+    showStatus(err.message, 'error');
+    return;
+  }
+  $('tool-title').textContent = tool.title;
+  $('tool-sub').textContent = tool.sub;
+  $('tool-apply').textContent = tool.go;
+  $('tool-hint').textContent = tool.hint || '';
+  $('tool-hint').hidden = !tool.hint;
+  const fields = $('tool-fields');
+  fields.replaceChildren();
+  for (const [name, f] of Object.entries(tool.fields || {})) {
+    const p = params[name] || {};
+    const label = document.createElement('label');
+    label.className = 'field';
+    if (f.tip) label.title = f.tip;
+    const span = document.createElement('span');
+    span.textContent = f.label;
+    let input;
+    if (f.choices) {
+      input = document.createElement('select');
+      for (const [value, text] of Object.entries(f.choices)) input.add(new Option(text, value));
+      input.value = p.default ?? Object.keys(f.choices)[0];
+    } else {
+      input = document.createElement('input');
+      input.type = 'number';
+      if (p.minimum != null) input.min = p.minimum;
+      if (p.maximum != null) input.max = p.maximum;
+      input.step = f.step ?? 1;
+      input.value = p.default ?? '';
+      input.required = true;
+    }
+    input.dataset.param = name;
+    label.append(span, input);
+    if (f.unit) {
+      const em = document.createElement('em');
+      em.textContent = f.unit;
+      label.append(em);
+    }
+    fields.append(label);
+  }
+  const options = $('tool-options');
+  options.replaceChildren();
+  for (const [name, text] of Object.entries(tool.options || {})) {
+    const li = document.createElement('li');
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = params[name]?.default !== false;
+    box.dataset.param = name;
+    label.append(box, text);
+    li.append(label);
+    options.append(li);
+  }
+  toolOpen = { action, extra };
+  $('tool-dialog').showModal();
+}
+
+$('tool-dialog').addEventListener('close', () => {
+  const open = toolOpen;
+  toolOpen = null;
+  const apply = $('tool-dialog').returnValue === 'apply';
+  $('tool-dialog').returnValue = '';
+  if (!open || !apply) {
+    stopSpots();
+    return;
+  }
+  const params = { ...open.extra };
+  for (const el of $('tool-dialog').querySelectorAll('[data-param]')) {
+    if (el.type === 'checkbox') params[el.dataset.param] = el.checked;
+    else if (el.tagName === 'SELECT') params[el.dataset.param] = el.value;
+    else {
+      const lo = el.min === '' ? -Infinity : Number(el.min);
+      const hi = el.max === '' ? Infinity : Number(el.max);
+      params[el.dataset.param] = Math.min(hi, Math.max(lo, Number(el.value) || 0));
+    }
+  }
+  runTool(open.action, params);
+});
+
+for (const button of document.querySelectorAll('[data-tool]')) {
+  button.addEventListener('click', () => openTool(button.dataset.tool));
+}
+
+$('join-input').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (file) startMerge(file, 'join');
+});
+
+// Repair accuracy: add the file as it was before the repair, then colour the
+// model by how far each part of the surface now sits from it.
+$('accuracy-input').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file || !docId || busy) return;
+  exitModes();
+  setBusy(true);
+  showStatus(`Opening ${file.name}…`, 'busy');
+  let scan;
+  try {
+    const body = new FormData();
+    body.append('file', file);
+    scan = await uploadWithProgress(`api/doc/${docId}/add-scan`, body, () => {});
+  } catch (err) {
+    showStatus(err.message, 'error');
+    return;
+  } finally {
+    setBusy(false);
+  }
+  runAction('deviation_map', { reference: scan.scan_id });
+});
+
+// ---- clicking spots on the model: one for a broken end, several for a photo
+
+let spots = null;        // { kind: 'extend' } or { kind: 'photo', photo, onPhoto, onModel, threshold }
+let spotMarkers = null;
+const SPOT_COLOUR = '#0071e3';
+const PHOTO_MIN_SPOTS = 4;
+const PHOTO_MAX_SPOTS = 12;
+const PHOTO_LONG_SIDE = 2400;
+
+function stopSpots() {
+  if (!spots) return;
+  spots = null;
+  if (spotMarkers) spotMarkers.parent?.remove(spotMarkers);
+  spotMarkers = null;
+  $('tool-bar').hidden = true;
+  $('photo-thumb').hidden = true;
+  document.body.classList.remove('picking');
+}
+
+function addSpotMarker(point) {
+  if (!spotMarkers) {
+    spotMarkers = new THREE.Group();
+    content.add(spotMarkers);
+  }
+  const marker = new THREE.Mesh(
+    new THREE.SphereGeometry((lastSpan || 10) * 0.01, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x0071e3, depthTest: false }),
+  );
+  marker.renderOrder = 20;
+  marker.position.copy(point);
+  spotMarkers.add(marker);
+}
+
+function updateSpotBar() {
+  if (!spots) return;
+  if (spots.kind === 'extend') {
+    $('tool-bar-text').textContent = 'Click the flat break where the piece snapped off';
+    $('tool-bar-undo').hidden = true;
+    return;
+  }
+  const n = spots.onModel.length;
+  $('tool-bar-text').textContent = `Spot ${n + 1} of ${spots.onPhoto.length}: click it on the model`;
+  $('tool-bar-undo').hidden = false;
+  $('tool-bar-undo').disabled = n === 0;
+  drawPhoto($('photo-thumb'), spots.photo, spots.onPhoto, 200, n);
+}
+
+$('extend-start').addEventListener('click', () => {
+  if (!docId || !content || busy) return;
+  exitModes();
+  spots = { kind: 'extend' };
+  $('tool-bar').hidden = false;
+  document.body.classList.add('picking');
+  updateSpotBar();
+  showTip('extend-start', 'Turn the model so you can see the break, then click the middle of the flat broken surface. Clicking next to an open edge carries the surface on from that edge.');
+});
+
+$('tool-bar-cancel').addEventListener('click', stopSpots);
+$('tool-bar-undo').addEventListener('click', () => {
+  if (spots?.kind !== 'photo' || !spots.onModel.length) return;
+  spots.onModel.pop();
+  if (spotMarkers?.children.length) spotMarkers.remove(spotMarkers.children.at(-1));
+  updateSpotBar();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && spots && !toolOpen) stopSpots(); });
+
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!spots || toolOpen || !pointerStart || !content) return;
+  if (Math.hypot(e.clientX - pointerStart[0], e.clientY - pointerStart[1]) > 5) return;
+  const point = modelPointAt(e);
+  if (!point) {
+    showStatus('Click on the model itself.', 'error');
+    return;
+  }
+  addSpotMarker(point);
+  if (spots.kind === 'extend') {
+    $('tool-bar').hidden = true;
+    document.body.classList.remove('picking');
+    openTool('extend_break', { point: point.toArray() });
+    return;
+  }
+  spots.onModel.push(point.toArray());
+  if (spots.onModel.length < spots.onPhoto.length) {
+    updateSpotBar();
+    return;
+  }
+  const round = (v) => Math.round(v * 100) / 100;
+  const params = {
+    photo_data: spots.photo.data,
+    pts2d: spots.onPhoto.flat().map(round).join(','),
+    pts3d: spots.onModel.flat().map(round).join(','),
+    bg_threshold: spots.threshold,
+  };
+  stopSpots();
+  runAction('photo_repair', params);
+});
+
+// ---- photo repair: choose the photo and mark the spots on it
+
+let photoDraft = null;   // { photo: { image, width, height, data }, points: [[x, y], ...] }
+
+// Draw the photo at `width` CSS pixels with a numbered dot on each spot.
+// `next` is the spot to click on the model now; it is drawn larger.
+function drawPhoto(canvas, photo, points, width, next = -1) {
+  const scale = width / photo.width;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(photo.height * scale * ratio);
+  canvas.style.width = `${width}px`;
+  canvas.hidden = false;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.drawImage(photo.image, 0, 0, width, photo.height * scale);
+  const small = width < 300;
+  points.forEach(([x, y], i) => {
+    const r = (small ? 6 : 10) * (i === next ? 1.5 : 1);
+    ctx.beginPath();
+    ctx.arc(x * scale, y * scale, r, 0, Math.PI * 2);
+    ctx.fillStyle = i === next ? '#d9730d' : SPOT_COLOUR;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = `600 ${small ? 9 : 12}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(i + 1), x * scale, y * scale + 0.5);
+  });
+}
+
+function photoWidth() {
+  return Math.min(560, Math.max(240, $('photo-dialog').clientWidth - 48));
+}
+
+function updatePhotoDialog() {
+  const n = photoDraft ? photoDraft.points.length : 0;
+  $('photo-undo').disabled = n === 0;
+  $('photo-next').disabled = n < PHOTO_MIN_SPOTS;
+  if (!photoDraft) {
+    $('photo-canvas').hidden = true;
+    $('photo-count').textContent = 'No photo chosen yet.';
+    return;
+  }
+  drawPhoto($('photo-canvas'), photoDraft.photo, photoDraft.points, photoWidth());
+  $('photo-count').textContent = n < PHOTO_MIN_SPOTS
+    ? `${n} of at least ${PHOTO_MIN_SPOTS} spots marked. Click the photo to add one.`
+    : `${n} spots marked. 6 or more gives a better match.`;
+}
+
+$('photo-open').addEventListener('click', () => {
+  if (!docId || !content || busy) return;
+  exitModes();
+  photoDraft = null;
+  updatePhotoDialog();
+  $('photo-dialog').showModal();
+});
+
+$('photo-input').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  image.onload = () => {
+    URL.revokeObjectURL(url);
+    // Redraw the photo upright and no bigger than needed. A phone stores a
+    // portrait photo sideways with a note to turn it; this bakes the turn in,
+    // so the spots clicked here are the spots the server sees.
+    const scale = Math.min(1, PHOTO_LONG_SIDE / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(image.naturalWidth * scale);
+    canvas.height = Math.round(image.naturalHeight * scale);
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+    const data = canvas.toDataURL('image/jpeg', 0.92).split(',')[1];
+    photoDraft = { photo: { image: canvas, width: canvas.width, height: canvas.height, data }, points: [] };
+    updatePhotoDialog();
+  };
+  image.onerror = () => {
+    URL.revokeObjectURL(url);
+    $('photo-count').textContent = 'That photo could not be opened. Choose a JPEG or PNG file.';
+  };
+  image.src = url;
+});
+
+$('photo-canvas').addEventListener('click', (e) => {
+  if (!photoDraft) return;
+  if (photoDraft.points.length >= PHOTO_MAX_SPOTS) {
+    $('photo-count').textContent = `${PHOTO_MAX_SPOTS} spots is the most MeshRight uses.`;
+    return;
+  }
+  const rect = $('photo-canvas').getBoundingClientRect();
+  const scale = photoDraft.photo.width / rect.width;
+  photoDraft.points.push([(e.clientX - rect.left) * scale, (e.clientY - rect.top) * scale]);
+  updatePhotoDialog();
+});
+
+$('photo-undo').addEventListener('click', () => {
+  if (!photoDraft) return;
+  photoDraft.points.pop();
+  updatePhotoDialog();
+});
+
+$('photo-dialog').addEventListener('close', () => {
+  const apply = $('photo-dialog').returnValue === 'apply';
+  $('photo-dialog').returnValue = '';
+  const draft = photoDraft;
+  photoDraft = null;
+  if (!apply || !draft || draft.points.length < PHOTO_MIN_SPOTS || !docId || !content) return;
+  const threshold = Math.min(100, Math.max(5, Number($('photo-threshold').value) || 30));
+  spots = { kind: 'photo', photo: draft.photo, onPhoto: draft.points, onModel: [], threshold };
+  $('tool-bar').hidden = false;
+  document.body.classList.add('picking');
+  updateSpotBar();
+  showTip('photo-spots', 'Now click the same spots on the model, in the order they are numbered on the photo. The orange dot on the small photo is the one to click next.');
+});
 
 // ---------------------------------------------------------------- sculpt brushes
 

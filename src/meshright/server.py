@@ -356,6 +356,9 @@ async def batch_fix(files: list[UploadFile], options: str = Form("{}")) -> dict:
         if held > MAX_BATCH_MB * 1024 * 1024:
             outputs.append((batch.Result(name=name, ok=False, error=f"Skipped: the batch already holds more than {MAX_BATCH_MB} MB of fixed files. Run the rest as a second batch."), None))
             continue
+        if (file.size or 0) > MAX_UPLOAD_MB * 1024 * 1024:  # known up front: do not copy it to disk first
+            outputs.append((batch.Result(name=name, ok=False, error=f"Skipped: the file is larger than {MAX_UPLOAD_MB} MB."), None))
+            continue
         tmp_path = await _save_upload(file, suffix)
         try:
             result, data = await run_in_threadpool(batch.process_file, tmp_path, name, opts, printer)

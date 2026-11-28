@@ -31,9 +31,9 @@ from .actions import REGISTRY, ActionError, _clean_params
 # Services the user can pick from. "openai" means the OpenAI chat format,
 # which nearly every service and local runner also speaks.
 PROVIDERS = {
-    "openai": {"label": "OpenAI", "style": "openai", "base_url": "https://api.openai.com/v1", "model": "gpt-4.1-mini", "key": True},
+    "openai": {"label": "OpenAI", "style": "openai", "base_url": "https://api.openai.com/v1", "model": "gpt-6-luna", "key": True},
     "anthropic": {"label": "Claude (Anthropic)", "style": "anthropic", "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-5-5", "key": True},
-    "gemini": {"label": "Google Gemini", "style": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "model": "gemini-2.5-flash", "key": True},
+    "gemini": {"label": "Google Gemini", "style": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "model": "gemini-3.5-flash-lite", "key": True},
     "openrouter": {"label": "OpenRouter (hundreds of models)", "style": "openai", "base_url": "https://openrouter.ai/api/v1", "model": "openai/gpt-4.1-mini", "key": True},
     "deepseek": {"label": "DeepSeek", "style": "openai", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "key": True},
     "mistral": {"label": "Mistral", "style": "openai", "base_url": "https://api.mistral.ai/v1", "model": "mistral-small-latest", "key": True},

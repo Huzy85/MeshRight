@@ -139,27 +139,36 @@ slicer does (keys 0 to 6 too).
   internet is GitHub's latest version number, once a day (you can switch
   that off).
 
-**Extra tools for AI apps and scripts (not in the browser yet)**
+**Scan repair tools**
 
-These are new in 0.3.0 and can be used through `meshright mcp` (see Use) or
-the app's API. They will get buttons in the browser later.
+In Advanced mode these sit under **Scan repair** in the tools panel. Each one
+opens a short dialog with plain settings. They are also available through
+`meshright mcp` (see Use) and the app's API.
 
 - **Scan to print**: one step that removes the scan table, smooths, reduces
-  detail, cleans up and makes a closed solid.
+  detail to the triangle count you ask for, cleans up and makes a closed solid.
 - **Smooth scan** (light, medium or heavy) without shrinking the model, and
   **Remove scan table** to cut away the flat table a scan was standing on.
   A closed model comes out with the cut sealed flat.
-- **Fill curved holes** with a patch that follows the surface, **Repair
-  wound** for a broken-off area whose piece is lost, and **Seam polish** for
-  rough joins.
-- **Symmetry repair**: finds the mirror plane of a part that should be
+- **Fill holes** with a patch that follows the curve of the surface around it,
+  and **Repair a wound** for a broken-off area whose piece is lost. Wound
+  repair smooths only around the holes it fills. The rest is left as scanned.
+- **Join a broken piece** by clicking three matching spots on each part, then
+  **Polish seam** to smooth the join line only. Polish seam works straight
+  after a join. Later on it says so and rebuilds the whole model instead.
+- **Rebuild a broken end**: click the flat break and the part is carried on
+  from it.
+- **Mirror repair**: finds the mirror plane of a part that should be
   symmetric and rebuilds the broken side from the good one.
-- **Photo-guided repair**: match four or more points between a photo of the
-  intact part and the scan, and missing areas the photo shows are filled.
-  Takes ordinary phone photos (up to about 30 MB).
-- **Even out triangles** (remesh), a **curvature map** and a **repair accuracy
-  map** against another scan. The maps are a view only: a colour scan keeps
-  its own colours in every export.
+- **Photo repair**: click four or more spots on a photo of the intact part,
+  then the same spots on the model. Holes the photo shows as solid are filled,
+  openings the photo shows as open are left, and patches are held inside the
+  outline of the part in the photo. Takes ordinary phone photos (up to about
+  30 MB). It cannot build out a part that has snapped off past the scan.
+- **Even out triangles**: rebuilds the surface with triangles of similar size
+  and tells you whether they really came out more even.
+- **Curvature map** and **Repair accuracy** against another scan. The maps
+  are a view only: a colour scan keeps its own colours in every export.
 - **Molds**: check whether a part can be cast, then make a two or three piece
   mold with a pour hole, air vents, alignment pins, bolt holes and optional
   printable clamps.

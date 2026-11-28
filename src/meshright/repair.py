@@ -340,49 +340,136 @@ def _cap_openings(mesh: trimesh.Trimesh, openings: list[Hole]) -> tuple[trimesh.
     return capped, np.asarray(centres)
 
 
-def fill_holes_curved(mesh: trimesh.Trimesh, max_edges: int = 600) -> tuple[trimesh.Trimesh, str]:
-    """Fill every open hole with a curvature-following patch.
+def smooth_near(mesh: trimesh.Trimesh, picked: np.ndarray, passes: int) -> trimesh.Trimesh:
+    """Smooth only the points marked True in ``picked``; every other point
+    stays exactly where it is. Uses the same shrink-free smoothing as the
+    whole-model steps (one pass in, one pass back out)."""
+    from scipy.sparse import coo_matrix, diags
 
-    The patch is not flat: it drapes over the hole continuing the surface
-    curvature from the boundary ring. Works by fan-filling each hole, then
-    relaxing the new interior vertices with a cotangent-weighted Laplacian
-    (boundary vertices fixed). Small holes are iterated more so they converge
-    fully; large ones get fewer passes but still improve on flat fill.
+    v = np.asarray(mesh.vertices, dtype=np.float64).copy()
+    picked = np.asarray(picked, dtype=bool)
+    if passes <= 0 or not picked.any():
+        return mesh
+    edges = np.asarray(mesh.edges_unique)
+    n = len(v)
+    link = coo_matrix(
+        (np.ones(len(edges) * 2), (np.concatenate([edges[:, 0], edges[:, 1]]), np.concatenate([edges[:, 1], edges[:, 0]]))),
+        shape=(n, n),
+    ).tocsr()
+    degree = np.asarray(link.sum(axis=1)).ravel()
+    degree[degree == 0] = 1.0
+    average = (diags(1.0 / degree) @ link)[picked]
+    for _ in range(int(passes)):
+        for step in (0.5, -0.53):
+            v[picked] += step * (average @ v - v[picked])
+    out = mesh.copy()
+    out.vertices = v
+    return out
+
+
+def grow(mesh: trimesh.Trimesh, picked: np.ndarray, rings: int) -> np.ndarray:
+    """``picked`` points plus their neighbours, ``rings`` steps out."""
+    picked = np.asarray(picked, dtype=bool).copy()
+    edges = np.asarray(mesh.edges_unique)
+    for _ in range(int(rings)):
+        touch = picked[edges[:, 0]] | picked[edges[:, 1]]
+        picked[edges[touch].ravel()] = True
+    return picked
+
+
+def edge_spread(mesh: trimesh.Trimesh) -> float:
+    """How uneven the triangles are: the long edges (95 in 100 are shorter)
+    divided by the short ones (5 in 100 are shorter). 1.0 is perfectly even."""
+    lengths = np.asarray(mesh.edges_unique_length)
+    if len(lengths) == 0:
+        return 1.0
+    short, long = np.percentile(lengths, [5, 95])
+    return float(long / max(short, 1e-9))
+
+
+def even_triangles(mesh: trimesh.Trimesh, target: int, rounds: int = 4) -> trimesh.Trimesh:
+    """Rebuild the surface from triangles that are all about the same size.
+
+    About ``target / 2`` points are spread evenly over the surface. The mesh
+    is cut very fine, every fine corner joins its nearest point, and each
+    point moves to the middle of what joined it; a few rounds of that leave
+    the points evenly spaced. Wherever three groups meet there is a triangle.
     """
-    from scipy.sparse import lil_matrix
-    from scipy.sparse.linalg import spsolve
+    from scipy.spatial import cKDTree
 
-    unique_sorted, counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
-    boundary_set = set(map(tuple, unique_sorted[counts == 1]))
-    if not boundary_set:
-        return mesh, "No holes found."
+    points = max(4, int(target) // 2)
+    spacing = float(np.sqrt(mesh.area / points))
+    v, f = trimesh.remesh.subdivide_to_size(
+        np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces), max_edge=spacing / EVEN_FINENESS, max_iter=12
+    )
+    fine = trimesh.Trimesh(v, f, process=True)
+    v, f = np.asarray(fine.vertices), np.asarray(fine.faces)
+    weight = np.zeros(len(v))  # the area each fine corner stands for
+    np.add.at(weight, f.ravel(), np.repeat(fine.area_faces / 3.0, 3))
+    seeds, _ = trimesh.sample.sample_surface_even(fine, points, seed=0)
+    for _ in range(rounds):
+        _, owner = cKDTree(seeds).query(v)
+        total = np.bincount(owner, weights=weight, minlength=len(seeds))
+        middle = np.column_stack([np.bincount(owner, weights=weight * v[:, k], minlength=len(seeds)) for k in range(3)])
+        alive = total > 0
+        seeds = middle[alive] / total[alive, None]
+    _, owner = cKDTree(seeds).query(v)
+    tri = owner[f]
+    tri = tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 0] != tri[:, 2])]
+    _, first = np.unique(np.sort(tri, axis=1), axis=0, return_index=True)
+    out = trimesh.Trimesh(seeds, tri[first], process=True)
+    # Where four groups meet at one spot the triangles can overlap. Take the
+    # overlapping ones out, then close the pinholes that leaves.
+    for _ in range(3):
+        _, inverse, counts = np.unique(out.edges_sorted, axis=0, return_inverse=True, return_counts=True)
+        crowded = (counts[inverse.reshape(-1, 3)] > 2).any(axis=1)
+        if not crowded.any():
+            break
+        out.update_faces(~crowded)
+        out.remove_unreferenced_vertices()
+    pinholes = [lp for lp in boundary_loops(out) if len(lp) <= EVEN_PINHOLE]
+    if pinholes:
+        extra = []
+        for ring in pinholes:  # a fan from the first corner closes a tiny ring
+            extra.extend([ring[0], ring[k + 1], ring[k]] for k in range(1, len(ring) - 1))
+        out = trimesh.Trimesh(out.vertices, np.vstack([out.faces, np.asarray(extra)]), process=True)
+    trimesh.repair.fix_normals(out)
+    return out
 
-    # Build directed boundary adjacency list from face winding.
+
+EVEN_FINENESS = 3.0  # the fine cut has edges this many times shorter than the final ones
+EVEN_PINHOLE = 10  # rings up to this many edges are defects of the rebuild, not real holes
+
+
+def boundary_loops(mesh: trimesh.Trimesh) -> list[list[int]]:
+    """Every open edge of the mesh, as closed rings of vertex numbers."""
+    if len(mesh.faces) == 0:
+        return []
+    directed = np.asarray(mesh.edges)
+    _, inverse, counts = np.unique(np.sort(directed, axis=1), axis=0, return_inverse=True, return_counts=True)
+    open_edges = directed[counts[inverse.ravel()] == 1]
+    if len(open_edges) == 0:
+        return []
+    # Follow the open edges in the direction the triangles wind.
     adj: dict[int, list[int]] = {}
-    for a, b in mesh.edges:
-        key = (min(int(a), int(b)), max(int(a), int(b)))
-        if key in boundary_set:
-            adj.setdefault(int(a), []).append(int(b))
-
-    # Trace loops, marking each directed edge as used so non-manifold
-    # junctions (where two holes share a vertex) are handled correctly.
+    for a, b in open_edges.tolist():
+        adj.setdefault(a, []).append(b)
+    # Each edge is used once, so two holes that share a corner stay separate.
     used: set[tuple[int, int]] = set()
     loops: list[list[int]] = []
     for start in list(adj):
         for first in adj.get(start, []):
-            ek = (start, first)
-            if ek in used:
+            if (start, first) in used:
                 continue
             ring = [start]
-            used.add(ek)
+            used.add((start, first))
             cur = first
             while cur != start:
                 ring.append(cur)
                 moved = False
                 for nxt_v in adj.get(cur, []):
-                    ek2 = (cur, nxt_v)
-                    if ek2 not in used:
-                        used.add(ek2)
+                    if (cur, nxt_v) not in used:
+                        used.add((cur, nxt_v))
                         cur = nxt_v
                         moved = True
                         break
@@ -390,144 +477,143 @@ def fill_holes_curved(mesh: trimesh.Trimesh, max_edges: int = 600) -> tuple[trim
                     break
             if cur == start and len(ring) >= 3:
                 loops.append(ring)
+    return loops
+
+
+def _curved_positions(v: np.ndarray, f: np.ndarray, free: np.ndarray, rim: np.ndarray, bend: bool) -> np.ndarray:
+    """Where the new patch points should sit.
+
+    ``free`` are the new points, ``rim`` the hole edge they hang from.
+    With ``bend`` the patch leaves the rim in the direction the surface was
+    already heading, so a hole in a ball is filled with a dome and not a flat
+    lid. Without it the patch is a soap film stretched across the rim.
+    """
+    from scipy.sparse import coo_matrix, diags, identity
+    from scipy.sparse.linalg import spsolve
+
+    n = len(v)
+    rows = np.unique(np.concatenate([free, rim])) if bend else free
+    in_rows = np.zeros(n, dtype=bool)
+    in_rows[rows] = True
+    near = f[in_rows[f].any(axis=1)]  # only the triangles that matter
+    i = np.concatenate([near[:, 0], near[:, 1], near[:, 2], near[:, 1], near[:, 2], near[:, 0]])
+    j = np.concatenate([near[:, 1], near[:, 2], near[:, 0], near[:, 0], near[:, 1], near[:, 2]])
+    link = coo_matrix((np.ones(len(i)), (i, j)), shape=(n, n)).tocsr()
+    link.data[:] = 1.0  # neighbours count once each
+    degree = np.asarray(link.sum(axis=1)).ravel()
+    degree[degree == 0] = 1.0
+    lap = (identity(n, format="csr") - diags(1.0 / degree) @ link)[rows]
+    is_free = np.zeros(n, dtype=bool)
+    is_free[free] = True
+    fixed = np.flatnonzero(~is_free)
+    m_free = lap[:, free]
+    rhs = -(lap[:, fixed] @ v[fixed])
+    if bend:
+        left, right = (m_free.T @ m_free).tocsc(), m_free.T @ rhs
+    else:
+        left, right = m_free.tocsc(), rhs
+    out = v.copy()
+    solved = spsolve(left, right)
+    solved = np.asarray(solved).reshape(len(free), 3)
+    if np.all(np.isfinite(solved)):
+        out[free] = solved
+    return out
+
+
+def fill_holes_curved(mesh: trimesh.Trimesh, max_edges: int = 600, choose=None, shape=None) -> tuple[trimesh.Trimesh, str]:
+    """Fill open holes with patches that follow the surface around them.
+
+    Each hole gets a fan of new triangles (with extra rings of points on
+    bigger holes), then the new points are moved so the patch carries on the
+    curve of the surface at the hole's edge.
+
+    ``choose(ring)`` can turn a hole down (ring is the vertex numbers on its
+    edge). ``shape(points, centres)`` can move the new patch points after
+    they are placed; it gets each point and the middle of its hole.
+    """
+    loops = boundary_loops(mesh)
+    if not loops:
+        return mesh, "No holes found."
 
     small = [lp for lp in loops if len(lp) <= max_edges]
     if not small:
-        return mesh, f"Found {len(loops)} hole(s) but all are larger than {max_edges} edges (too complex for curvature fill; use Clean up instead)."
+        return mesh, (
+            f"Found {len(loops)} hole{'s' if len(loops) != 1 else ''}, but all are bigger than the size limit "
+            f"({max_edges} edge segments). Raise the limit, or use Clean up instead."
+        )
+    if choose is not None:
+        small = [lp for lp in small if choose(lp)]
+        if not small:
+            return mesh, "No holes were picked to fill."
 
-    verts = list(mesh.vertices)
-    faces = list(mesh.faces)
-    n_orig = len(mesh.vertices)
-    new_interior: list[int] = []
+    base_v = np.asarray(mesh.vertices, dtype=np.float64)
+    verts = [base_v]
+    faces = [np.asarray(mesh.faces, dtype=np.int64)]
+    count = len(base_v)
+    new_interior: list[np.ndarray] = []
+    centres: list[np.ndarray] = []
 
     for ring in small:
-        ring_pos = mesh.vertices[np.array(ring)]
+        ring = np.asarray(ring, dtype=np.int64)
+        size = len(ring)
+        ring_pos = base_v[ring]
         centroid = ring_pos.mean(axis=0)
-        ci = len(verts)
-        verts.append(centroid)
-        new_interior.append(ci)
+        # Bigger holes get rings of points between the edge and the middle,
+        # one per 20 edge segments, so the patch has something to bend with.
+        n_inner = size // 20
+        rings = [ring]
+        for k in range(1, n_inner + 1):
+            t = k / (n_inner + 1)
+            verts.append((1 - t) * ring_pos + t * centroid)
+            rings.append(np.arange(count, count + size))
+            count += size
+        verts.append(centroid[None, :])
+        ci = count
+        count += 1
+        nxt = np.roll(np.arange(size), -1)
+        for outer, inner in zip(rings[:-1], rings[1:]):
+            faces.append(np.column_stack([outer, inner, inner[nxt]]))
+            faces.append(np.column_stack([outer, inner[nxt], outer[nxt]]))
+        last = rings[-1]
+        faces.append(np.column_stack([last, np.full(size, ci), last[nxt]]))
+        added = np.concatenate([*rings[1:], [ci]]).astype(np.int64)
+        new_interior.append(added)
+        centres.append(np.repeat(centroid[None, :], len(added), axis=0))
 
-        # For larger holes add intermediate rings so the Laplacian has
-        # interior vertices to smooth between, not just a single centroid.
-        n_inner = max(0, len(ring) // 20)  # one extra ring per 20 boundary edges
-        if n_inner:
-            inner_rings: list[list[int]] = []
-            for k in range(1, n_inner + 1):
-                t = k / (n_inner + 1)
-                inner_pos = (1 - t) * ring_pos + t * centroid
-                ring_start = len(verts)
-                verts.extend(inner_pos.tolist())
-                new_interior.extend(range(ring_start, ring_start + len(ring)))
-                inner_rings.append(list(range(ring_start, ring_start + len(ring))))
+    v = np.vstack(verts)
+    f = np.vstack(faces)
+    free = np.concatenate(new_interior)
+    rim = np.concatenate([np.asarray(r, dtype=np.int64) for r in small])
+    try:
+        new_v = _curved_positions(v, f, free, rim, bend=True)
+        # A patch that folds far outside its hole is worse than a plain one.
+        reach = np.linalg.norm(new_v[free] - np.vstack(centres), axis=1)
+        limit = 3.0 * max(np.linalg.norm(base_v[np.asarray(r)] - base_v[np.asarray(r)].mean(axis=0), axis=1).max() for r in small)
+        if reach.max() > limit:
+            new_v = _curved_positions(v, f, free, rim, bend=False)
+    except Exception:  # noqa: BLE001 - the plain fan fill is still a valid patch
+        new_v = v
+    if shape is not None:
+        new_v[free] = shape(new_v[free], np.vstack(centres))
 
-            # Connect boundary → inner_0 → ... → inner_N → centroid
-            all_rings = [ring] + inner_rings + [[ci] * len(ring)]
-            for ri in range(len(all_rings) - 1):
-                outer = all_rings[ri]
-                inner = all_rings[ri + 1]
-                for i in range(len(outer)):
-                    a0, a1 = outer[i], outer[(i + 1) % len(outer)]
-                    b0, b1 = inner[i % len(inner)], inner[(i + 1) % len(inner)]
-                    if b0 != b1:
-                        faces.extend([[a0, b0, b1], [a0, b1, a1]])
-                    else:
-                        faces.append([a0, a1, b0])
-        else:
-            for i, v0 in enumerate(ring):
-                v1 = ring[(i + 1) % len(ring)]
-                faces.append([v0, ci, v1])
-
-    filled = trimesh.Trimesh(np.array(verts), np.array(faces), process=False)
-    # DO NOT call remove_unreferenced_vertices here — that reindexes vertices
-    # and would invalidate new_interior before the Laplacian step.
-
-    if not new_interior:
-        return mesh, "Could not build fill patches."
-
-    # --- cotangent Laplacian relaxation on new interior vertices ---------------
-    v = np.asarray(filled.vertices, dtype=np.float64)
-    f = np.asarray(filled.faces, dtype=np.int64)
-    n_v = len(v)
-    # cotangent weights: for each face, cot of each corner
-    # w(i,j) += 0.5 * cot(angle at k) for the third vertex k
-    e0 = v[f[:, 2]] - v[f[:, 1]]
-    e1 = v[f[:, 0]] - v[f[:, 2]]
-    e2 = v[f[:, 1]] - v[f[:, 0]]
-    # cot(angle at v0) = dot(e1,-e2) / |e1 x -e2|
-    def _cot(a, b):
-        dot = (a * b).sum(axis=1)
-        cross = np.linalg.norm(np.cross(a, b), axis=1)
-        cross = np.where(cross < 1e-12, 1e-12, cross)
-        return dot / cross
-
-    cot0 = _cot(-e1, e2)
-    cot1 = _cot(-e2, e0)
-    cot2 = _cot(-e0, e1)
-
-    W = lil_matrix((n_v, n_v))
-    for fi in range(len(f)):
-        i, j, k = int(f[fi, 0]), int(f[fi, 1]), int(f[fi, 2])
-        w = max(0.0, cot0[fi]) * 0.5
-        W[j, k] += w; W[k, j] += w
-        w = max(0.0, cot1[fi]) * 0.5
-        W[i, k] += w; W[k, i] += w
-        w = max(0.0, cot2[fi]) * 0.5
-        W[i, j] += w; W[j, i] += w
-
-    interior_set = set(new_interior)
-    interior = [vid for vid in range(n_v) if vid in interior_set]
-    if not interior:
-        return mesh, "Fill completed (no interior vertices to smooth)."
-
-    interior = np.array(interior, dtype=np.int64)
-    boundary = np.array([i for i in range(n_v) if i not in interior_set], dtype=np.int64)
-
-    # Build the Laplacian for interior vertices only; solve Lx = -L_boundary * x_boundary
-    from scipy.sparse import csr_matrix
-    Wc = W.tocsr()
-    row_sum = np.asarray(Wc.sum(axis=1)).ravel()
-    # Diagonal = sum of weights
-    from scipy.sparse import diags
-    L = diags(row_sum) - Wc
-    L_int = L[np.ix_(interior, interior)]
-    L_bd = L[np.ix_(interior, boundary)]
-    rhs = -(L_bd @ v[boundary])
-    # Solve for each coordinate
-    new_v = v.copy()
-    for col in range(3):
-        try:
-            sol = spsolve(L_int.tocsr(), rhs[:, col])
-            if np.all(np.isfinite(sol)):
-                new_v[interior, col] = sol
-        except Exception:
-            pass  # keep fan fill if solver fails
-
+    n_orig_faces = len(mesh.faces)
     result = trimesh.Trimesh(new_v, f, process=True, validate=False)
     trimesh.repair.fix_normals(result, multibody=True)
     result.remove_unreferenced_vertices()
 
-    # Remove faces at non-manifold edges (an edge shared by 3+ faces means
-    # two fill patches both covered the same junction edge).  Prefer keeping
-    # original-mesh faces by removing the fill faces (highest indices).
-    unique_e, inv_e, counts_e = np.unique(result.edges_sorted, axis=0,
-                                          return_inverse=True, return_counts=True)
+    # An edge shared by three or more triangles means two patches covered
+    # the same spot. Drop the patch triangles there and keep the original.
+    _, inv_e, counts_e = np.unique(result.edges_sorted, axis=0, return_inverse=True, return_counts=True)
     if (counts_e > 2).any():
-        bad_edge_mask = counts_e[inv_e.reshape(-1, 3)] > 2  # (F, 3)
-        bad_face = bad_edge_mask.any(axis=1)
+        bad_face = (counts_e[inv_e.reshape(-1, 3)] > 2).any(axis=1)
         if bad_face.any():
-            n_orig_faces = len(mesh.faces)
-            # Prefer removing fill faces (index >= n_orig_faces) over original
             fill_bad = bad_face & (np.arange(len(result.faces)) >= n_orig_faces)
-            if fill_bad.any():
-                result.update_faces(~fill_bad)
-            else:
-                result.update_faces(~bad_face)
+            result.update_faces(~fill_bad if fill_bad.any() else ~bad_face)
             result.remove_unreferenced_vertices()
 
     result = tidy(result)
 
-    # Final fallback: if multi-ring faces created self-intersections, let
-    # pymeshfix resolve them (it only touches the intersecting triangles).
+    # Last resort: if patches crossed each other, let pymeshfix sort it out.
     if not result.is_watertight:
         try:
             import pymeshfix
@@ -537,11 +623,15 @@ def fill_holes_curved(mesh: trimesh.Trimesh, max_edges: int = 600) -> tuple[trim
             tin.clean()
             vf, ff = tin.return_arrays()
             result = trimesh.Trimesh(vf, ff, process=True)
-        except Exception:
-            pass  # leave as-is if pymeshfix is unavailable
+        except Exception:  # noqa: BLE001
+            pass
 
     filled_count = len(small)
-    return result, f"Filled {filled_count} hole{'s' if filled_count != 1 else ''} with curvature-following patches"
+    left = len(loops) - filled_count
+    note = f"Filled {filled_count} hole{'s' if filled_count != 1 else ''} with patches that follow the curve of the surface"
+    if left:
+        note += f"; left {left} alone"
+    return result, note
 
 
 def mean_curvature(mesh: trimesh.Trimesh) -> np.ndarray:
@@ -568,21 +658,16 @@ def mean_curvature(mesh: trimesh.Trimesh) -> np.ndarray:
     cot2 = _cot(-e0, e1)   # at vertex f[:,2]
 
     n_v = len(v)
-    Lv = np.zeros_like(v)  # Laplacian * v, accumulate weighted position sums
-    W = np.zeros(n_v)       # sum of weights per vertex
-
-    for fi in range(len(f)):
-        i, j, k = int(f[fi, 0]), int(f[fi, 1]), int(f[fi, 2])
-        w0, w1, w2 = max(0.0, cot0[fi]), max(0.0, cot1[fi]), max(0.0, cot2[fi])
-        Lv[j] += w2 * (v[k] - v[j])
-        Lv[k] += w2 * (v[j] - v[k])
-        Lv[i] += w1 * (v[k] - v[i])
-        Lv[k] += w1 * (v[i] - v[k])
-        Lv[i] += w0 * (v[j] - v[i])
-        Lv[j] += w0 * (v[i] - v[j])
-        W[i] += w1 + w0
-        W[j] += w2 + w0
-        W[k] += w2 + w1
+    w0, w1, w2 = np.maximum(cot0, 0.0), np.maximum(cot1, 0.0), np.maximum(cot2, 0.0)
+    i, j, k = f[:, 0], f[:, 1], f[:, 2]
+    Lv = np.zeros_like(v)  # each point pulled towards its neighbours, by weight
+    W = np.zeros(n_v)      # the weights added up at each point
+    for a_, b_, w in ((j, k, w2), (i, k, w1), (i, j, w0)):
+        pull = w[:, None] * (v[b_] - v[a_])
+        np.add.at(Lv, a_, pull)
+        np.add.at(Lv, b_, -pull)
+        np.add.at(W, a_, w)
+        np.add.at(W, b_, w)
 
     W = np.where(W < 1e-12, 1e-12, W)
     H_vec = Lv / W[:, None]  # (mean curvature normal) per vertex
@@ -597,15 +682,35 @@ def mean_curvature(mesh: trimesh.Trimesh) -> np.ndarray:
     return (sign * H_mag).astype(np.float64)
 
 
-def surface_deviation(mesh: trimesh.Trimesh, reference: trimesh.Trimesh) -> np.ndarray:
-    """Per-vertex distance from ``mesh`` to the nearest face of ``reference``.
+DEVIATION_SAMPLES = 300_000  # points spread over the reference surface
+DEVIATION_NEAR = 4  # nearby reference triangles measured exactly, per point
 
-    Returns a 1-D array of distances in mm, one per vertex in ``mesh``.
+
+def surface_deviation(mesh: trimesh.Trimesh, reference: trimesh.Trimesh) -> np.ndarray:
+    """Per-vertex distance from ``mesh`` to the surface of ``reference``, in mm.
+
+    Points spread over the reference find the triangles near each vertex, and
+    the distance to those triangles is then measured exactly. (trimesh's own
+    closest-point search needs the optional rtree library, which MeshRight
+    does not install.)
     """
     from scipy.spatial import cKDTree
 
-    _, dist_v, _ = trimesh.proximity.closest_point(reference, mesh.vertices)
-    return dist_v.astype(np.float64)
+    points = np.asarray(mesh.vertices, dtype=np.float64)
+    if len(reference.faces) == 0 or len(points) == 0:
+        return np.zeros(len(points))
+    samples, owner = trimesh.sample.sample_surface(reference, DEVIATION_SAMPLES, seed=0)
+    samples = np.vstack([samples, reference.triangles_center])
+    owner = np.concatenate([owner, np.arange(len(reference.faces))])
+    near = min(DEVIATION_NEAR, len(samples))
+    _, idx = cKDTree(samples).query(points, k=near)
+    idx = idx.reshape(len(points), near)
+    triangles = reference.triangles
+    best = np.full(len(points), np.inf)
+    for k in range(near):
+        closest = trimesh.triangles.closest_point(triangles[owner[idx[:, k]]], points)
+        best = np.minimum(best, np.linalg.norm(closest - points, axis=1))
+    return best
 
 
 def self_intersecting_faces(mesh: trimesh.Trimesh) -> np.ndarray:

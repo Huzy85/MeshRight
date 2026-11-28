@@ -204,3 +204,84 @@ def find_gap_boundary_edges(
     inside_mask = photo_mask[px_y, px_x]
     gap_verts = boundary_verts[inside_mask]
     return gap_verts.tolist()
+
+
+# ---------------------------------------------------------------- camera fit
+
+
+def _rotation(rvec: np.ndarray) -> np.ndarray:
+    """Rotation matrix from an axis-angle vector."""
+    angle = float(np.linalg.norm(rvec))
+    if angle < 1e-12:
+        return np.eye(3)
+    k = rvec / angle
+    cross = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + np.sin(angle) * cross + (1 - np.cos(angle)) * (cross @ cross)
+
+
+def _simple_camera(params: np.ndarray, img_w: int, img_h: int) -> np.ndarray:
+    """An ordinary camera: square pixels, lens centred on the picture."""
+    focal = params[0]
+    K = np.array([[focal, 0, img_w / 2], [0, focal, img_h / 2], [0, 0, 1.0]])
+    return K @ np.column_stack([_rotation(params[1:4]), params[4:7]])
+
+
+def fit_camera(pts2d: np.ndarray, pts3d: np.ndarray, img_w: int, img_h: int) -> tuple[np.ndarray, float]:
+    """Work out where the camera was from four or more matching spots.
+
+    Returns the projection matrix and how far off the clicked spots land, in
+    pixels (the typical miss). The camera is assumed to be an ordinary one
+    (square pixels, lens centred), which leaves only seven numbers to find,
+    so four spots are enough and clicking a few pixels out does not throw the
+    answer far off. Several starting views are tried and the best kept.
+    """
+    from scipy.optimize import least_squares
+
+    pts2d = np.asarray(pts2d, dtype=np.float64)
+    pts3d = np.asarray(pts3d, dtype=np.float64)
+    centre = pts3d.mean(axis=0)
+    spread3 = float(np.linalg.norm(pts3d - centre, axis=1).mean()) or 1.0
+    spread2 = float(np.linalg.norm(pts2d - pts2d.mean(axis=0), axis=1).mean()) or 1.0
+    focal0 = float(max(img_w, img_h))
+    depth0 = focal0 * spread3 / spread2
+
+    def miss(params):
+        proj = (_simple_camera(params, img_w, img_h) @ np.column_stack([pts3d, np.ones(len(pts3d))]).T).T
+        depth = np.where(np.abs(proj[:, 2]) < 1e-9, 1e-9, proj[:, 2])
+        out = (proj[:, :2] / depth[:, None] - pts2d).ravel()
+        # A spot behind the camera is not a real answer.
+        return np.concatenate([out, np.where(proj[:, 2] <= 0, 1e4, 0.0)])
+
+    starts = []
+    for axis in np.vstack([np.eye(3), -np.eye(3)]):
+        for turn in (0.0, np.pi / 2, np.pi, 3 * np.pi / 2):
+            # A camera looking along ``axis`` at the middle of the spots.
+            z = axis
+            x = np.cross([0.0, 0.0, 1.0] if abs(z[2]) < 0.9 else [1.0, 0.0, 0.0], z)
+            x /= np.linalg.norm(x)
+            y = np.cross(z, x)
+            R = _rotation(np.array([0, 0, turn])) @ np.vstack([x, y, z])
+            angle = np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))
+            if angle < 1e-9:
+                rvec = np.zeros(3)
+            elif abs(angle - np.pi) < 1e-6:
+                w, vecs = np.linalg.eigh(R)
+                rvec = vecs[:, np.argmax(w)] * angle
+            else:
+                rvec = angle / (2 * np.sin(angle)) * np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+            t = -R @ centre + np.array([0, 0, depth0])
+            starts.append(np.concatenate([[focal0], rvec, t]))
+
+    best, best_cost = None, np.inf
+    for start in starts:
+        try:
+            fit = least_squares(miss, start, method="lm", max_nfev=400)
+        except Exception:  # noqa: BLE001 - a bad start is skipped, others follow
+            continue
+        if fit.cost < best_cost and fit.x[0] > 0:
+            best, best_cost = fit.x, fit.cost
+    if best is None:
+        raise ValueError("Could not work out where the camera was.")
+    P = _simple_camera(best, img_w, img_h)
+    left = miss(best)[: 2 * len(pts2d)].reshape(-1, 2)
+    return P, float(np.median(np.linalg.norm(left, axis=1)))

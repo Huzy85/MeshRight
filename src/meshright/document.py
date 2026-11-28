@@ -6,6 +6,7 @@ import os
 import threading
 from dataclasses import dataclass, field
 
+import numpy as np
 import trimesh
 
 from .actions import REGISTRY, run_action
@@ -26,11 +27,29 @@ MAX_UNDO_BYTES = int(os.environ.get("MESHRIGHT_MAX_UNDO_MB", "1500")) * 1024 * 1
 
 
 def mesh_bytes(mesh: trimesh.Trimesh) -> int:
-    """Memory held by a mesh's vertices and faces."""
+    """Memory held by a mesh's points, triangles and colours."""
     try:
-        return int(mesh.vertices.nbytes) + int(mesh.faces.nbytes)
+        size = int(mesh.vertices.nbytes) + int(mesh.faces.nbytes)
     except Exception:
         return 0
+    try:
+        # Asking a plain mesh for its colours would make some up, so look
+        # only when the mesh says it has them.
+        visual = mesh.visual
+        kind = getattr(visual, "kind", None)
+        if kind == "vertex":
+            size += int(visual.vertex_colors.nbytes)
+        elif kind == "face":
+            size += int(visual.face_colors.nbytes)
+        elif kind == "texture":
+            if visual.uv is not None:
+                size += int(np.asarray(visual.uv).nbytes)
+            image = getattr(visual.material, "image", None) or getattr(visual.material, "baseColorTexture", None)
+            if image is not None:
+                size += image.width * image.height * len(image.getbands())
+    except Exception:  # noqa: BLE001 - an odd colour layout must not break undo
+        pass
+    return size
 
 
 @dataclass

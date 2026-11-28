@@ -124,7 +124,7 @@ def analyse(
             message=f"About {pct:.0f}% of this part would get stuck in a 2-piece mold.",
             detail=(
                 "These are areas where the mold can't open without tearing. "
-                "A 3rd mold piece would let everything release cleanly — "
+                "A 3rd mold piece would let everything release cleanly, "
                 "but this adds cost and complexity. Many parts still cast fine "
                 "in a 2-piece mold with flexible silicone."
             ),
@@ -137,7 +137,7 @@ def analyse(
             message=f"{fine_count} details are finer than the printer nozzle ({nozzle_mm} mm).",
             detail=(
                 "These tiny features will blur or disappear in the mold cavity. "
-                "Smoothing them slightly gives a cleaner mold — "
+                "Smoothing them slightly gives a cleaner mold: "
                 "the cast part looks better because the cavity surface is clean, "
                 "not because details were added."
             ),
@@ -147,7 +147,7 @@ def analyse(
     if needs_draft:
         issues.append(MoldIssue(
             code="draft",
-            message="Some walls are perfectly straight up-and-down — the cast part may grip the mold.",
+            message="Some walls are perfectly straight up and down, so the cast part may grip the mold.",
             detail=(
                 "A tiny outward taper (called a draft angle) lets the cast part "
                 "pop out cleanly. Silicone molds are flexible enough to not need this, "

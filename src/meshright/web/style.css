@@ -1064,3 +1064,14 @@ main { position: relative; overflow: hidden; }
 
 /* Advanced: T hides and shows the dock */
 body[data-mode="advanced"].panel-hidden #panel { display: none; }
+
+/* scan repair tools */
+#sec-scan .row > * { flex: 1; }
+#tool-fields:empty, #tool-options:empty { display: none; }
+#tool-fields { grid-template-columns: minmax(0, 220px); }
+.field select { font: inherit; border: 0; background: transparent; color: inherit; min-width: 0; flex: 1; }
+#photo-canvas { display: block; max-width: 100%; margin-top: 12px; border-radius: 10px; cursor: crosshair; touch-action: none; }
+/* "#viewer canvas" sizes the 3D view; the small photo is a canvas in the same box, so it needs the stronger rule. */
+#viewer #photo-thumb[hidden] { display: none; }
+#viewer #photo-thumb { position: absolute; right: 16px; top: 170px; z-index: 6; width: 200px; height: auto; cursor: default; border-radius: 10px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25); pointer-events: none; }
+#note-text { white-space: pre-line; margin: 8px 0 0; }

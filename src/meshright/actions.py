@@ -81,6 +81,10 @@ LIMIT_MM = 1_000_000.0
 # 64 megapixels keeps the working memory for the outline under a gigabyte.
 PHOTO_MAX_CHARS = 40_000_000
 PHOTO_MAX_PIXELS = 64_000_000
+PHOTO_MAX_MISS = 0.03  # clicked spots may miss by this share of the photo's longer side
+PHOTO_MAX_HOLE = 600  # edge segments around the biggest hole photo repair fills
+SEAM_KEY = "seam"  # where a joined piece meets the main model
+WOUND_RINGS = 3  # rows of triangles beside a wound that are smoothed
 
 
 def _clean_params(act: Action, raw: dict) -> dict:
@@ -168,6 +172,8 @@ def run_action(mesh: trimesh.Trimesh, name: str, params: dict | None = None) -> 
         raise ActionError("That would put the model impossibly far away or make it impossibly big, so it was not done.")
     if "scanner" in mesh.metadata:  # where the scan came from stays known
         result.metadata["scanner"] = mesh.metadata["scanner"]
+    if name not in ("join_piece", "seam_polish"):  # any other step may move or redraw the join
+        result.metadata.pop(SEAM_KEY, None)
     return colour.carry(mesh, result), receipt
 
 
@@ -219,7 +225,7 @@ def rotate(mesh, axis, degrees):
     "scale",
     "Scale",
     "Makes the model bigger or smaller by the same amount in every direction, so it keeps its shape.",
-    [Param("factor", "number", "How much bigger or smaller — 2 doubles it, 0.5 halves it, 1 leaves it the same.", minimum=1e-6, maximum=1e6)],
+    [Param("factor", "number", "How much bigger or smaller: 2 doubles it, 0.5 halves it, 1 leaves it the same.", minimum=1e-6, maximum=1e6)],
     keeps_shape=True,
 )
 def scale(mesh, factor):
@@ -248,7 +254,7 @@ def resize(mesh, axis, size_mm):
     "convert_units",
     "Fix units",
     "Fixes a model that looks the wrong size because it was saved in the wrong units. Pick what units the file used and MeshRight rescales it to the correct real-world size.",
-    [Param("from_units", "choice", "The units the file was saved in — pick whichever one makes the model the wrong size.", choices=tuple(UNIT_FACTORS))],
+    [Param("from_units", "choice", "The units the file was saved in. Pick whichever one makes the model the wrong size.", choices=tuple(UNIT_FACTORS))],
     keeps_shape=True,
 )
 def convert_units(mesh, from_units):
@@ -260,7 +266,7 @@ def convert_units(mesh, from_units):
 @action(
     "mirror",
     "Mirror",
-    "Flips the model to create its exact opposite side — like holding it up to a mirror. Useful for making a left part from a right one.",
+    "Flips the model to create its exact opposite side, like holding it up to a mirror. Useful for making a left part from a right one.",
     [AXIS],
     keeps_shape=True,
 )
@@ -292,9 +298,9 @@ def place_on_bed(mesh):
     "Set the bottom",
     "Turns the model so the side you choose faces down, then sits it on the bed.",
     [
-        Param("down_x", "number", "Which direction should face down — x part of the direction."),
-        Param("down_y", "number", "Which direction should face down — y part of the direction."),
-        Param("down_z", "number", "Which direction should face down — z part of the direction."),
+        Param("down_x", "number", "Which direction should face down: x part of the direction."),
+        Param("down_y", "number", "Which direction should face down: y part of the direction."),
+        Param("down_z", "number", "Which direction should face down: z part of the direction."),
     ],
     keeps_shape=True,
 )
@@ -363,7 +369,7 @@ def add_flat_base(mesh, depth_mm):
 @action(
     "cleanup",
     "Clean up",
-    "One-click repair that tidies the model and gets it ready to print — deletes stray bits, fills holes, fixes surfaces that poke through themselves, and removes unnecessary detail.",
+    "One-click repair that tidies the model and gets it ready to print: it deletes stray bits, fills holes, fixes surfaces that poke through themselves, and removes unnecessary detail.",
     [
         Param("remove_loose_pieces", "boolean", "Remove tiny floating bits that are not part of the main model.", default=True),
         Param("fill", "boolean", "Fill in holes on the surface.", default=True),
@@ -390,7 +396,7 @@ def cleanup(mesh, remove_loose_pieces, fill, fix_crossing, reduce, close_open_ed
 @action(
     "make_solid",
     "Make Solid",
-    "Rebuilds a heavily broken model as one clean, solid shell. Use this when Clean up is not enough — it starts fresh rather than patching.",
+    "Rebuilds a heavily broken model as one clean, solid shell. Use this when Clean up is not enough. It starts fresh rather than patching.",
     [
         Param(
             "detail_mm", "number",
@@ -440,12 +446,12 @@ def lasso_faces(mesh: trimesh.Trimesh, lasso, view, eye, facing_only: bool) -> n
 @action(
     "erase_area",
     "Erase an area",
-    "Draw a loop around any part of the surface and delete everything inside it — like cutting out a section with scissors. Use Clean up afterwards to close the opening.",
+    "Draw a loop around any part of the surface and delete everything inside it, like cutting out a section with scissors. Use Clean up afterwards to close the opening.",
     [
         Param("lasso", "numbers", "The loop you drew on screen, as x, y pairs.", minimum=6, maximum=4000),
         Param("view", "numbers", "The viewer's camera matrix (sent automatically by the browser).", minimum=16, maximum=16),
         Param("eye", "numbers", "Where the camera is in the model (sent automatically by the browser).", minimum=3, maximum=3),
-        Param("facing_only", "boolean", "Only erase the side facing you — leaves the back side untouched.", default=True),
+        Param("facing_only", "boolean", "Only erase the side facing you. Leaves the back side untouched.", default=True),
     ],
 )
 def erase_area(mesh, lasso, view, eye, facing_only):
@@ -466,7 +472,7 @@ def erase_area(mesh, lasso, view, eye, facing_only):
 @action(
     "part_from_area",
     "Make a part from an area",
-    "Draw a loop around any area and MeshRight builds a solid piece that fits it exactly — a pad, a grip, a cover or a snap-on shell.",
+    "Draw a loop around any area and MeshRight builds a solid piece that fits it exactly: a pad, a grip, a cover or a snap-on shell.",
     [
         Param("lasso", "numbers", "The loop you drew on screen, as x, y pairs.", minimum=6, maximum=4000),
         Param("view", "numbers", "The viewer's camera matrix (sent automatically by the browser).", minimum=16, maximum=16),
@@ -504,7 +510,7 @@ def part_from_area(mesh, lasso, view, eye, facing_only, thickness_mm, side, gap_
 @action(
     "erase_piece",
     "Erase a piece",
-    "Removes a separate chunk that is not connected to the main model — for example the table or stand the object was sitting on when scanned. The main model is never removed this way.",
+    "Removes a separate chunk that is not connected to the main model, for example the table or stand the object was sitting on when scanned. The main model is never removed this way.",
     [Param("point", "numbers", "Click anywhere on the piece you want to remove.", minimum=3, maximum=3)],
 )
 def erase_piece(mesh, point):
@@ -524,7 +530,7 @@ def erase_piece(mesh, point):
 @action(
     "thicken",
     "Give it thickness",
-    "Turns a flat or open surface — like a face scan or relief — into a solid shell you can print. The front surface stays as it is; the thickness is added to the back.",
+    "Turns a flat or open surface (like a face scan or relief) into a solid shell you can print. The front surface stays as it is; the thickness is added to the back.",
     [Param("thickness_mm", "number", "How thick to make it, in mm. 2 mm suits most face scans and reliefs.", minimum=0.2, maximum=100, default=2.0)],
 )
 def thicken(mesh, thickness_mm):
@@ -587,7 +593,7 @@ def join_piece(mesh, scan, added_points, base_points):
 @action(
     "combine_models",
     "Combine with another model",
-    "Brings two models together — add one on top of the other, cut the shape of one out of the other, or keep only the part where they overlap.",
+    "Brings two models together: add one on top of the other, cut the shape of one out of the other, or keep only the part where they overlap.",
     [
         Param("scan", "text", "The id of the second model you uploaded.", maximum=64),
         Param("placement", "numbers", "Where to position the second model (a 4×4 placement matrix, sent by the browser).", minimum=16, maximum=16),
@@ -610,7 +616,7 @@ def combine_models(mesh, scan, placement, how):
 @action(
     "make_bust",
     "Make a bust",
-    "Turns a head or head-and-shoulders scan into a finished bust — closes the neck, trims the bottom flat, and adds a display base.",
+    "Turns a head or head-and-shoulders scan into a finished bust: closes the neck, trims the bottom flat, and adds a display base.",
     [
         Param("height_mm", "number", "How tall the finished bust should be, including the base, in mm.", minimum=10, maximum=2000, default=100),
         Param("base", "choice", "The shape of the base: round, square, or no base.", choices=("round", "square", "none"), default="round"),
@@ -633,7 +639,7 @@ def make_bust(mesh, height_mm, base):
         Param("stroke", "points", "The path the brush took across the surface.", minimum=1, maximum=2000),
         Param("radius_mm", "number", "How wide the brush is, in mm. Bigger affects a larger area.", minimum=0.05, maximum=10000),
         Param("brush", "choice", "smooth = soften rough spots, flatten = level an area, push_out = raise the surface, push_in = dent it inward.", choices=("smooth", "flatten", "push_out", "push_in"), default="smooth"),
-        Param("strength", "choice", "How strong the effect is — light, medium or strong.", choices=("light", "medium", "strong"), default="medium"),
+        Param("strength", "choice", "How strong the effect is: light, medium or strong.", choices=("light", "medium", "strong"), default="medium"),
     ],
 )
 def sculpt(mesh, stroke, radius_mm, brush, strength):
@@ -648,7 +654,7 @@ def sculpt(mesh, stroke, radius_mm, brush, strength):
 @action(
     "reduce_detail",
     "Reduce detail",
-    "Cuts down the number of triangles so the file is smaller and slicers stay fast. The shape stays the same — only detail too fine for a printer to show is lost.",
+    "Cuts down the number of triangles so the file is smaller and slicers stay fast. The shape stays the same. Only detail too fine for a printer to show is lost.",
     [Param("triangles", "number", "About how many triangles to keep. 100,000–300,000 suits most prints; go higher to keep more surface detail.", minimum=1000, maximum=10_000_000, default=300_000)],
 )
 def reduce_detail(mesh, triangles):
@@ -667,7 +673,7 @@ def reduce_detail(mesh, triangles):
     "smooth_scan",
     "Smooth scan noise",
     "Removes the rough, speckled texture that scanners and photogrammetry leave on the surface. Heavy smoothing gives a cleaner result but can soften fine details.",
-    [Param("strength", "choice", "How much smoothing to apply — light keeps the most detail, heavy gives the cleanest surface.", choices=("light", "medium", "heavy"), default="medium")],
+    [Param("strength", "choice", "How much smoothing to apply: light keeps the most detail, heavy gives the cleanest surface.", choices=("light", "medium", "heavy"), default="medium")],
 )
 def smooth_scan(mesh, strength):
     import trimesh.smoothing as sm
@@ -684,7 +690,7 @@ def smooth_scan(mesh, strength):
 @action(
     "remove_base",
     "Remove scan table",
-    "Detects and removes the flat surface the object was sitting on when it was scanned — the table, turntable or sheet of paper that shows up at the bottom of the model.",
+    "Detects and removes the flat surface the object was sitting on when it was scanned: the table, turntable or sheet of paper that shows up at the bottom of the model.",
     [Param("margin_mm", "number", "How high above the table surface to make the cut, in mm. 0.5 mm avoids accidentally cutting into the model.", minimum=0.0, maximum=10.0, default=0.5)],
 )
 def remove_base(mesh, margin_mm):
@@ -764,23 +770,53 @@ def _table_height(mesh) -> float | None:
 @action(
     "seam_polish",
     "Polish seam after joining",
-    "Cleans up the rough, tangled surface left on the join line after two broken pieces are put back together. Run this straight after Join piece.",
-    [Param("detail_mm", "number", "How fine a detail to preserve at the join, in mm. 0.3 works for most prints; use a higher number on large or very rough models.", minimum=0.1, maximum=2.0, default=0.3)],
+    "Smooths the rough line left where two broken pieces were put back together. Run it straight after Join a broken piece and only the join is touched; the rest of the model stays exactly as it was.",
+    [Param("detail_mm", "number", "How far either side of the join to smooth, in mm. 0.3 suits most prints; use a higher number on large or very rough models.", minimum=0.1, maximum=2.0, default=0.3)],
 )
 def seam_polish(mesh, detail_mm):
+    from scipy.spatial import cKDTree
+
     from . import repair
 
     before = len(mesh.faces)
+    seam = mesh.metadata.get(SEAM_KEY) if isinstance(mesh.metadata, dict) else None
+    if seam is not None and len(seam.get("points", [])):
+        # The join is known: smooth a band around it and nothing else.
+        reach = float(seam["radius"]) + 4.0 * float(detail_mm)
+        distance, _ = cKDTree(np.asarray(seam["points"])).query(np.asarray(mesh.vertices))
+        near = distance <= reach
+        if near.any():
+            result = repair.smooth_near(mesh, near, 10)
+            # A polish must not reshape anything: no point may travel
+            # further than the detail size.
+            shift = np.asarray(result.vertices) - np.asarray(mesh.vertices)
+            far = np.linalg.norm(shift, axis=1)
+            over = far > float(detail_mm)
+            shift[over] *= (float(detail_mm) / far[over])[:, None]
+            result.vertices = np.asarray(mesh.vertices) + shift
+            share = 100.0 * mesh.area_faces[near[mesh.faces].any(axis=1)].sum() / mesh.area
+            moved = float(np.linalg.norm(shift, axis=1).max())
+            result.metadata[SEAM_KEY] = seam
+            return result, (
+                f"Smoothed the join line only: a band {2 * reach:.1f} mm wide, {share:.1f}% of the surface. "
+                f"Nothing moved by more than {moved:.2f} mm and the rest of the model is untouched."
+            )
+    # Where the join is has been lost (another step ran in between, or the
+    # model was joined elsewhere), so the whole model is rebuilt instead.
     cleaned = repair.tidy(mesh)
     result, note = repair.make_solid(cleaned, float(detail_mm))
-    return result, f"Polished seam at {detail_mm} mm detail; {len(result.faces):,} triangles (was {before:,}); {note.split(';', 1)[-1].strip()}"
+    return result, (
+        "MeshRight only remembers where the join is straight after Join a broken piece, so it could not polish the seam alone. "
+        f"It rebuilt the whole model as one solid at {float(detail_mm):g} mm detail instead "
+        f"({len(result.faces):,} triangles, was {before:,}); {note.split(';', 1)[-1].strip()}"
+    )
 
 
 @action(
     "fill_curved",
     "Fill holes",
-    "Fills in holes so the patch follows the shape of the surface around it — not flat, but curved the same way the rest of the model is.",
-    [Param("max_hole_edges", "number", "The largest hole to fill. Higher = fill bigger holes too. Leave very large openings unfilled if they look intentional.", minimum=10, maximum=1000, default=300)],
+    "Fills in holes so the patch follows the shape of the surface around it. A hole in a rounded part gets a rounded patch, not a flat lid.",
+    [Param("max_hole_edges", "number", "The largest hole to fill, counted in edge segments around its rim. Higher fills bigger holes too. Leave very large openings unfilled if they are meant to be there.", minimum=10, maximum=1000, default=300)],
 )
 def fill_curved(mesh, max_hole_edges):
     from . import repair
@@ -792,42 +828,46 @@ def fill_curved(mesh, max_hole_edges):
 @action(
     "repair_wound",
     "Repair wound (missing piece)",
-    "For when the broken piece is gone and you are left with a ragged open hole. Smooths the jagged edges and fills the hole, following the shape of the intact surface around it.",
+    "For when the broken piece is gone and you are left with a ragged open hole. Smooths the jagged rim of the hole, leaves the rest of the model alone, and fills the hole following the shape of the surface around it.",
     [
         Param("smooth_passes", "number",
-              "How much to smooth the rough wound edges before filling. More gives a softer join; less keeps a sharper edge. 5–15 suits most breaks.",
+              "How much to smooth the ragged rim before filling. More gives a softer join; less keeps a sharper edge. 5 to 15 suits most breaks.",
               minimum=0, maximum=50, default=8),
         Param("max_hole_edges", "number",
-              "The largest wound to fill. Raise this if the hole is not being filled.",
+              "The largest wound to fill, counted in edge segments around its rim. Raise this if the hole is not being filled.",
               minimum=10, maximum=2000, default=600),
     ],
 )
 def repair_wound(mesh, smooth_passes, max_hole_edges):
     from . import repair
 
-    # Light Taubin smooth to settle the jagged wound edges before filling
     working = mesh.copy()
     working.merge_vertices()  # split corners would tear apart when smoothed
-    if int(smooth_passes) > 0:
-        import trimesh.smoothing as sm
-        sm.filter_taubin(working, lamb=0.5, nu=0.53, iterations=int(smooth_passes))
+    loops = repair.boundary_loops(working)
+    if not loops:
+        return working, "No open hole was found, so there is no wound to repair."
+    wounds = [lp for lp in loops if len(lp) <= int(max_hole_edges)]
+    touched = 0.0
+    if wounds and int(smooth_passes) > 0:
+        # Only the rim of each wound and the few rows of triangles next to it.
+        rim = np.zeros(len(working.vertices), dtype=bool)
+        rim[np.concatenate([np.asarray(lp) for lp in wounds])] = True
+        band = repair.grow(working, rim, WOUND_RINGS)
+        working = repair.smooth_near(working, band, int(smooth_passes))
+        touched = 100.0 * working.area_faces[band[working.faces].any(axis=1)].sum() / working.area
 
     result, fill_note = repair.fill_holes_curved(working, max_edges=int(max_hole_edges))
-
-    # Report boundary edge count change as a proxy for how much was filled
-    def _boundary(m: trimesh.Trimesh) -> int:
-        if len(m.faces) == 0:
-            return 0
-        _, counts = np.unique(m.edges_sorted, axis=0, return_counts=True)
-        return int((counts == 1).sum())
-
-    before_b = _boundary(mesh)
-    after_b = _boundary(result)
-    healed = max(0, before_b - after_b)
+    left = len(repair.boundary_loops(result))
+    closed = max(0, len(loops) - left)
+    if not wounds:
+        return working, fill_note
     note = (
-        f"Wound repair: smoothed wound edges ({smooth_passes} passes), "
-        f"closed {healed} boundary edges. "
-        f"{'Model is now watertight.' if result.is_watertight else 'Some wound edges remain — try Seam polish or Make solid to close them.'}"
+        f"Smoothed the ragged rim of {len(wounds)} hole{'s' if len(wounds) != 1 else ''} "
+        f"({touched:.1f}% of the surface, the rest was not moved) and filled {closed} of {len(loops)}. "
+    ) if int(smooth_passes) > 0 else f"Filled {closed} of {len(loops)} hole{'s' if len(loops) != 1 else ''} without smoothing. "
+    note += (
+        "The model is now fully closed." if result.is_watertight
+        else "Some gaps are still open: try Make solid to close them."
     )
     return result, note
 
@@ -845,8 +885,8 @@ def _load_reference(scan_id: str) -> trimesh.Trimesh:
 @action(
     "deviation_map",
     "Show repair accuracy",
-    "Colours the model to show exactly what changed after a repair. Upload the original file via Add scan first, then run this. Green = matches the original within 0.5 mm, yellow = moved slightly, red = moved the most.",
-    [Param("reference", "text", "The scan id of the original file you uploaded via Add scan.", maximum=64)],
+    "Colours the model to show exactly what changed after a repair. Add the original file first, then run this. Green matches the original within 0.5 mm, yellow moved slightly, red moved the most.",
+    [Param("reference", "text", "The id of the original file you added to compare against.", maximum=64)],
 )
 def deviation_map(mesh, reference):
     from . import repair
@@ -871,63 +911,68 @@ def deviation_map(mesh, reference):
     p95 = float(np.percentile(distances, 95))
     worst = float(distances.max())
     return result, (
-        f"Deviation map: median {p50:.2f} mm, 95th-percentile {p95:.2f} mm, worst {worst:.2f} mm — "
-        "green = accurate, yellow = 0.5–2 mm, red = over 2 mm"
+        f"Repair accuracy: half of the surface is within {p50:.2f} mm of the original, "
+        f"95% is within {p95:.2f} mm, and the furthest point is {worst:.2f} mm away. "
+        "Green is accurate, yellow is 0.5 to 2 mm out, red is over 2 mm."
     )
 
 
 @action(
     "scan_to_print",
     "Scan to print",
-    "One button that does the full clean-up chain automatically — removes the scan table, smooths the surface, cuts the triangle count down to a printable size, and produces a solid ready to print. Use this on a raw scanner export straight off the device.",
-    [Param("target_triangles", "number", "How many triangles to keep after simplifying. 100,000 is right for most prints; raise it to keep more surface detail.", minimum=10000, maximum=500000, default=100000)],
+    "One button that does the full clean-up chain: removes the scan table, smooths the surface, cuts the triangle count down to a printable size, and closes the model so it is ready to print. Use this on a raw scanner export straight off the device.",
+    [Param("target_triangles", "number", "How many triangles to keep. 100,000 is right for most prints; raise it to keep more surface detail.", minimum=10000, maximum=500000, default=100000)],
 )
 def scan_to_print(mesh, target_triangles):
     from . import repair
 
     steps = []
+    started = len(mesh.faces)
     # Weld split corners first: smoothing a mesh whose triangles do not share
     # corners pulls each triangle apart and leaves gaps everywhere.
     result = mesh.copy()
     result.merge_vertices()
 
-    # Step 1: remove scan table if one is detectable
-    z_lo, z_hi = result.bounds[0][2], result.bounds[1][2]
-    z_range = z_hi - z_lo
-    if z_range >= 2:
-        if _table_height(result) is not None:
-            result, note = run_action(result, "remove_base", {"margin_mm": 0.5})
-            steps.append("removed scan table")
+    # Step 1: remove the scan table if there is one
+    if result.extents[2] >= 2 and _table_height(result) is not None:
+        try:
+            result, _ = run_action(result, "remove_base", {"margin_mm": 0.5})
+            steps.append("removed the scan table")
+        except ActionError:
+            pass  # no safe cut: carry on with the table left in
 
     # Step 2: smooth scan noise
     import trimesh.smoothing as sm
     sm.filter_taubin(result, lamb=0.5, nu=0.53, iterations=8)
-    steps.append("smoothed noise")
+    steps.append("smoothed the surface")
 
     # Step 3: reduce detail
     target = int(target_triangles)
     if len(result.faces) > target:
         result = repair.reduce_detail(result, target)
-        steps.append(f"reduced to {len(result.faces):,} triangles")
 
-    # Step 4: cleanup
+    # Step 4: clean up
     result = repair.tidy(result)
     steps.append("cleaned up")
 
-    # Step 5: make solid if more than 5% of faces are on open surfaces
-    unique, counts = np.unique(result.edges_sorted, axis=0, return_counts=True)
-    boundary_edge_count = (counts == 1).sum()
-    if boundary_edge_count > len(result.faces) * 0.05 or not result.is_watertight:
+    # Step 5: close the model if it is still open
+    if not result.is_watertight:
         result, _ = repair.make_solid(result, 0.0)
-        steps.append("made solid")
+        steps.append("closed it into one solid")
+        # Closing rebuilds the surface with its own triangle count, so the
+        # target is applied again.
+        if len(result.faces) > target:
+            result = repair.tidy(repair.reduce_detail(result, target))
 
-    return result, "Scan to print: " + ", ".join(steps)
+    steps.append(f"{started:,} triangles became {len(result.faces):,}")
+    ending = "The model is closed and ready to check." if result.is_watertight else "The model still has open edges: run Clean up or Make solid."
+    return result, "Scan to print: " + ", ".join(steps) + ". " + ending
 
 
 @action(
     "curvature_map",
     "Curvature map",
-    "Colours the model by its shape — orange on bumps and rounded edges, blue in dips and concave areas, grey on flat surfaces. Useful for spotting dents, bumps and scanner artefacts that the eye misses.",
+    "Colours the model by its shape: orange on bumps and rounded edges, blue in dips and concave areas, grey on flat surfaces. Useful for spotting dents, bumps and scanner artefacts that the eye misses.",
     [],
 )
 def curvature_map(mesh):
@@ -952,8 +997,8 @@ def curvature_map(mesh):
     result = colour.paint_map(mesh, (rgb * 255).astype(np.uint8))
     flat_pct = int((np.abs(kappa) < p95 * 0.15).sum() * 100 / len(kappa))
     return result, (
-        f"Curvature map: {flat_pct}% of surface is flat — orange = convex, blue = concave, grey = flat. "
-        "Dents appear blue, bumps appear orange."
+        f"Curvature map: {flat_pct}% of the surface is flat (grey). "
+        "Bumps and rounded edges are orange, dents and hollows are blue."
     )
 
 
@@ -977,36 +1022,34 @@ def symmetry_repair_action(mesh, keep):
 @action(
     "photo_repair",
     "Photo-guided repair",
-    "Take a photo of the intact version of your broken part, click 4 matching spots on the photo and on the scan, and MeshRight figures out where the camera was, spots the missing geometry, and fills it in.",
+    "Take a photo of the intact version of your broken part and click at least 4 matching spots on the photo and on the scan. MeshRight works out where the camera was, fills only the holes the photo shows as solid, and keeps each patch inside the outline of the part in the photo.",
     [
         Param("photo_data", "text",
               "The photo of the original part, encoded as base64 (JPEG or PNG, up to about 30 MB).", maximum=PHOTO_MAX_CHARS),
         Param("pts2d", "text",
-              "Matching spots on the photo — pixel positions separated by commas: x1,y1,x2,y2,x3,y3,x4,y4 (at least 4 pairs, no spaces).", maximum=512),
+              "Matching spots on the photo as pixel positions separated by commas: x1,y1,x2,y2,x3,y3,x4,y4 (at least 4 pairs; 6 or more is more accurate).", maximum=512),
         Param("pts3d", "text",
-              "The same spots on the 3D model — coordinates separated by commas: x1,y1,z1,x2,y2,z2,x3,y3,z3,x4,y4,z4 (at least 4 sets, no spaces).", maximum=512),
+              "The same spots on the 3D model, in the same order, as coordinates separated by commas: x1,y1,z1,x2,y2,z2,... (at least 4 sets).", maximum=512),
         Param("bg_threshold", "number",
-              "How different the object needs to be from the background for MeshRight to tell them apart. Lower = picks up more; raise it if the background bleeds into the object.",
+              "How different the object needs to be from the background for MeshRight to tell them apart. Lower picks up more; raise it if the background bleeds into the object.",
               minimum=5, maximum=100, default=30),
     ],
 )
 def photo_repair(mesh, photo_data, pts2d, pts3d, bg_threshold):
     from . import repair
-    from .photo import (
-        camera_pose_from_correspondences,
-        extract_object_mask,
-        find_gap_boundary_edges,
-    )
+    from .photo import extract_object_mask, fit_camera, project_vertices
     from PIL import Image as PilImage
     import io, base64
 
-    # Decode the base64 image
     try:
         img_bytes = base64.b64decode(photo_data)
     except Exception as e:
-        raise ActionError(f"Could not decode the photo — make sure it was encoded as base64: {e}") from e
+        raise ActionError("The photo could not be read. Choose a JPEG or PNG file.") from e
     try:
+        from PIL import ImageOps
+
         image = PilImage.open(io.BytesIO(img_bytes))
+        image = ImageOps.exif_transpose(image)  # a phone stores a portrait photo sideways
         img_w, img_h = image.size
         if img_w * img_h > PHOTO_MAX_PIXELS:
             raise ActionError(
@@ -1016,57 +1059,104 @@ def photo_repair(mesh, photo_data, pts2d, pts3d, bg_threshold):
     except ActionError:
         raise
     except Exception as e:
-        raise ActionError(f"Could not open the photo — make sure it is a JPEG or PNG file: {e}") from e
+        raise ActionError("The photo could not be opened. Make sure it is a JPEG or PNG file.") from e
 
-    # Parse point correspondences
-    def _parse_floats(s: str, expected_cols: int) -> np.ndarray:
+    def _parse_floats(s: str, cols: int, what: str) -> np.ndarray:
         try:
             vals = [float(x.strip()) for x in s.split(",") if x.strip()]
         except ValueError as e:
-            raise ActionError(f"Could not parse coordinates: {e}") from e
-        if len(vals) % expected_cols != 0 or len(vals) < expected_cols * 4:
-            raise ActionError(
-                f"Need at least 4 points × {expected_cols} values each "
-                f"(got {len(vals)} values)."
-            )
-        return np.array(vals, dtype=np.float64).reshape(-1, expected_cols)
+            raise ActionError(f"The spots {what} could not be read. They should be numbers separated by commas.") from e
+        if len(vals) % cols != 0 or len(vals) < cols * 4:
+            raise ActionError(f"At least 4 matching spots are needed {what}.")
+        return np.array(vals, dtype=np.float64).reshape(-1, cols)
 
-    p2d = _parse_floats(pts2d, 2)
-    p3d = _parse_floats(pts3d, 3)
+    p2d = _parse_floats(pts2d, 2, "on the photo")
+    p3d = _parse_floats(pts3d, 3, "on the model")
     if len(p2d) != len(p3d):
+        raise ActionError(f"There are {len(p2d)} spots on the photo but {len(p3d)} on the model. Each spot needs its match.")
+
+    try:
+        P, miss = fit_camera(p2d, p3d, img_w, img_h)
+    except Exception as e:
+        raise ActionError("MeshRight could not work out where the camera was. Click the matching spots again, spread wide across the part.") from e
+    # The clicked spots must land where they were clicked, or nothing else can be trusted.
+    if miss > PHOTO_MAX_MISS * max(img_w, img_h):
         raise ActionError(
-            f"Number of 2D points ({len(p2d)}) must equal 3D points ({len(p3d)})."
+            f"The spots on the photo and on the model do not line up (they miss by about {miss:.0f} pixels). "
+            "Click them again, in the same order on both, spread wide across the part."
         )
 
-    # Estimate camera pose
-    try:
-        P, _K, _Rt = camera_pose_from_correspondences(p2d, p3d)
-    except Exception as e:
-        raise ActionError(f"Camera pose estimation failed: {e}") from e
-
-    # Extract object mask from the photo
     try:
         photo_mask = extract_object_mask(image, threshold=int(bg_threshold))
     except Exception as e:
-        raise ActionError(f"Could not extract object silhouette from photo: {e}") from e
+        raise ActionError("MeshRight could not pick the part out from the background of the photo. A plain background works best.") from e
 
-    # Find boundary vertices that land inside the photo object
-    gap_verts = find_gap_boundary_edges(mesh, P, photo_mask, img_w, img_h)
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
 
-    if not gap_verts:
-        return mesh, (
-            "Photo-guided repair: no gap detected. The scan already covers everything "
-            "visible in the photo from this view, or the camera pose did not align correctly. "
-            "Try re-clicking the correspondences on a wider view."
+    def in_outline(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """For each point: is it inside the picture, and inside the part's outline."""
+        px = project_vertices(points, P)
+        seen = (px[:, 0] >= 0) & (px[:, 0] < img_w) & (px[:, 1] >= 0) & (px[:, 1] < img_h)
+        solid = np.zeros(len(points), dtype=bool)
+        at = px[seen].astype(int)
+        solid[seen] = photo_mask[at[:, 1], at[:, 0]]
+        return seen, solid
+
+    seen_all, solid_all = in_outline(verts)
+    if seen_all.mean() < 0.5 or solid_all[seen_all].mean() < 0.5:
+        raise ActionError(
+            "With those spots the model does not sit over the part in the photo. "
+            "Click the matching spots again, or raise or lower the background setting if the outline of the part was not found."
         )
 
-    # Fill holes using the existing curvature repair
-    result, fill_note = repair.fill_holes_curved(mesh, max_edges=600)
-    filled = mesh.is_watertight != result.is_watertight or len(result.faces) > len(mesh.faces)
-    return result, (
-        f"Photo-guided repair: {len(gap_verts)} gap-boundary vertices found in the photo region, "
-        f"{'filled successfully' if filled else 'fill attempted'}. {fill_note}"
+    loops = repair.boundary_loops(mesh)
+    if not loops:
+        return mesh, "The model has no open holes, so there is nothing for the photo to guide."
+    eye = -np.linalg.inv(P[:, :3]) @ P[:, 3]  # where the camera stood
+
+    def photo_shows_solid(ring) -> bool:
+        ring = np.asarray(ring)
+        seen, solid = in_outline(verts[ring])
+        return bool(seen.mean() > 0.5 and solid[seen].mean() > 0.5)
+
+    wanted = [lp for lp in loops if len(lp) <= PHOTO_MAX_HOLE and photo_shows_solid(lp)]
+    if not wanted:
+        return mesh, (
+            f"The photo does not show any of the {len(loops)} open hole{'s' if len(loops) != 1 else ''} as solid, so nothing was filled. "
+            "If a hole should have been filled, take the photo from the side the hole is on."
+        )
+    wanted_keys = {frozenset(lp) for lp in wanted}
+    pulled = {"n": 0}
+
+    def keep_inside(points: np.ndarray, centres: np.ndarray) -> np.ndarray:
+        """Pull any patch point that pokes outside the part's outline in the
+        photo back towards the middle of its hole until it is inside."""
+        points = points.copy()
+        moved = np.zeros(len(points), dtype=bool)
+        for _ in range(12):
+            seen, solid = in_outline(points)
+            out = seen & ~solid
+            if not out.any():
+                break
+            points[out] += 0.3 * (centres[out] - points[out])
+            moved |= out
+        pulled["n"] = int(moved.sum())
+        return points
+
+    result, _ = repair.fill_holes_curved(
+        mesh, max_edges=PHOTO_MAX_HOLE, choose=lambda ring: frozenset(ring) in wanted_keys, shape=keep_inside
     )
+    left = len(loops) - len(wanted)
+    note = (
+        f"Lined the photo up with the model (the clicked spots match to about {miss:.0f} pixels). "
+        f"Filled {len(wanted)} hole{'s' if len(wanted) != 1 else ''} that the photo shows as solid"
+    )
+    note += f" and left {left} alone." if left else "."
+    if pulled["n"]:
+        note += f" {pulled['n']} patch points were pulled back inside the outline of the part in the photo."
+    else:
+        note += " Every patch already sat inside the outline of the part in the photo."
+    return result, note
 
 
 # ---------------------------------------------------------------- mold making
@@ -1096,15 +1186,15 @@ def analyse_mold_action(mesh, nozzle_mm, min_wall_mm):
     if a.is_simple:
         lines.append(f"Ready to cast in a {a.n_parts}-piece mold. No issues found.")
     else:
-        lines.append(f"Mold analysis: {a.n_parts}-piece mold recommended.")
+        lines.append(f"This part needs a {a.n_parts}-piece mold, with these points to check:")
         for issue in a.issues:
             fix = "Fix recommended" if issue.default_fix else "Optional fix"
-            lines.append(f"  [{fix}] {issue.message} — {issue.detail}")
+            lines.append(f"[{fix}] {issue.message} {issue.detail}")
 
-    axis_name = ["X", "Y", "Z"][int(np.argmax(np.abs(a.split_axis)))]
+    way = ["left and right", "front and back", "up and down"][int(np.argmax(np.abs(a.split_axis)))]
     lines.append(
-        f"Recommended: wall thickness {a.wall_mm:.1f} mm, "
-        f"clearance {a.clearance_mm:.1f} mm, pull direction {axis_name} axis."
+        f"Suggested settings: mold walls {a.wall_mm:.1f} mm thick, a {a.clearance_mm:.1f} mm gap "
+        f"between the halves, and the halves pulling apart {way}."
     )
     return mesh, "\n".join(lines)
 
@@ -1113,7 +1203,7 @@ def analyse_mold_action(mesh, nozzle_mm, min_wall_mm):
     "make_mold",
     "Make a casting mold",
     "Builds a split mold around your part so you can cast copies in silicone or resin. "
-    "The result is two (or more) mold halves, ready to print — with a hole to pour the casting "
+    "The result is two (or more) mold halves, ready to print, with a hole to pour the casting "
     "material in, small channels so air can escape, alignment pins so the halves line up, "
     "and bolt holes around the edge for clamping. "
     "Run 'Check if a mold can be made' first to see if anything needs adjusting. "
@@ -1134,10 +1224,10 @@ def analyse_mold_action(mesh, nozzle_mm, min_wall_mm):
               default=True),
         Param("include_clamps", "boolean",
               "Also build a printable C-clamp that holds the two mold halves together while the "
-              "material sets. Print two copies — one for each end of the mold.",
+              "material sets. Print two copies, one for each end of the mold.",
               default=True),
         Param("nozzle_mm", "number",
-              "Your printer nozzle width in mm — used to detect details that won't print in the cavity.",
+              "Your printer nozzle width in mm, used to detect details that won't print in the cavity.",
               minimum=0.1, maximum=1.2, default=0.4),
     ],
 )
@@ -1190,7 +1280,7 @@ def make_mold_action(mesh, wall_mm, clearance_mm, smooth_fine_details, include_c
         clamp_w = float(clamp.bounding_box.extents[0])
         clamp.apply_translation([cur_max + gap + clamp_w / 2, 0, 0])
         combined_parts.append(clamp)
-        clamp_note = " Clamp shown on the right — print two copies."
+        clamp_note = " Clamp shown on the right. Print two copies."
 
     combined = trimesh.util.concatenate(combined_parts)
 
@@ -1224,7 +1314,7 @@ def make_mold_action(mesh, wall_mm, clearance_mm, smooth_fine_details, include_c
 @action(
     "remesh",
     "Even out triangles",
-    "Rebuilds the triangle layout so all triangles are roughly the same size. Useful after scanning (where triangles can be tiny in some spots and huge in others), before printing detailed surfaces, or before sculpting. The model shape stays the same — only the triangle pattern changes.",
+    "Rebuilds the triangle layout so all triangles are roughly the same size. Useful after scanning (where triangles can be tiny in some spots and huge in others), before printing detailed surfaces, or before sculpting. The shape stays the same; only the triangle pattern changes. The message afterwards says how even the triangles were before and after.",
     [
         Param(
             "target_triangles",
@@ -1247,46 +1337,61 @@ def remesh(mesh, target_triangles, smooth):
     import trimesh.remesh as _tr
     import trimesh.smoothing as _ts
 
+    from . import repair
+
     orig_count = len(mesh.faces)
     target = max(1000, int(target_triangles))
+    spread_before = repair.edge_spread(mesh)
 
-    verts = np.asarray(mesh.vertices, dtype=np.float64)
-    faces = np.asarray(mesh.faces, dtype=np.int64)
-    current = len(faces)
-
-    if current < target:
-        # Mesh needs more triangles: subdivide for uniformity then simplify back.
+    # First choice: rebuild from evenly spread points. On walls thinner than
+    # the new triangles that can leave gaps, so a closed model that comes
+    # back open is redone the plainer way below.
+    result, plain = None, False
+    try:
+        even = repair.even_triangles(mesh, target)
+        if len(even.faces) and not (mesh.is_watertight and not even.is_watertight):
+            result = even
+    except Exception as exc:  # noqa: BLE001 - the plainer way still works
+        log.info("remesh: even rebuild failed: %r", exc)
+    if result is None:
+        plain = True
+        verts = np.asarray(mesh.vertices, dtype=np.float64)
+        faces = np.asarray(mesh.faces, dtype=np.int64)
+        # Split every long edge, then merge small triangles down to the target.
         target_edge = float(np.sqrt(mesh.area / target) * 1.4)
-        sub_v, sub_f = _tr.subdivide_to_size(verts, faces, max_edge=target_edge, max_iter=8)
-    else:
-        # Mesh already has enough triangles: skip inflate, simplify directly.
-        sub_v, sub_f = verts, faces
-
-    # Multi-pass simplification: fast_simplification caps reduction per pass at ~60%.
-    out_v, out_f = sub_v, sub_f
-    for _ in range(6):
-        current = len(out_f)
-        if current <= target * 1.05:
-            break
-        reduction = min(0.92, 1.0 - target / current)
-        if reduction < 0.02:
-            break
-        prev = current
-        out_v, out_f = _fs.simplify(out_v, out_f, target_reduction=float(reduction))
-        if len(out_f) >= prev * 0.97:
-            break  # diminishing returns
-
-    result = trimesh.Trimesh(out_v, out_f, process=False)
+        out_v, out_f = _tr.subdivide_to_size(verts, faces, max_edge=target_edge, max_iter=8)
+        for _ in range(6):  # fast_simplification removes at most about 60% in one go
+            current = len(out_f)
+            if current <= target * 1.05:
+                break
+            reduction = min(0.92, 1.0 - target / current)
+            if reduction < 0.02:
+                break
+            prev = current
+            out_v, out_f = _fs.simplify(out_v, out_f, target_reduction=float(reduction))
+            if len(out_f) >= prev * 0.97:
+                break  # no longer getting anywhere
+        result = trimesh.Trimesh(out_v, out_f, process=False)
 
     if smooth:
         _ts.filter_taubin(result, lamb=0.5, nu=0.53, iterations=5)
 
     after_count = len(result.faces)
-    uniformity = "more uniform"
+    spread_after = repair.edge_spread(result)
+    if spread_after < spread_before * 0.95:
+        evenness = f"The triangles are more even: the long edges were {spread_before:.1f} times the short ones and are now {spread_after:.1f} times."
+    elif spread_after > spread_before * 1.05:
+        evenness = f"The triangles did not come out more even (long edges {spread_after:.1f} times the short ones, was {spread_before:.1f}), so undo this if evenness was the aim."
+    else:
+        evenness = f"The triangles were already about as even as this step makes them (long edges {spread_after:.1f} times the short ones)."
+    change = repair.describe_change(repair.surface_change(mesh, result))
+    if plain:
+        evenness += " This model has walls too thin for the even rebuild at this triangle count, so a plainer method was used: raise the triangle count for a more even result."
     return result, (
-        f"Remesh: {orig_count:,} triangles → {after_count:,} triangles, {uniformity} layout. "
-        + ("Light smoothing applied." if smooth else "No smoothing.")
+        f"Rebuilt the triangles: {orig_count:,} became {after_count:,} (aiming for {target:,}). {evenness} "
+        + ("Light smoothing applied; " if smooth else "No smoothing; ") + change
     )
+
 
 
 # ---------------------------------------------------------------- cutting
@@ -1295,7 +1400,7 @@ PIN_PARAMS = [
     Param("pins", "boolean", "Add alignment pins so the parts line up perfectly when glued.", default=True),
     Param("pin_mm", "number", "How thick the pins are, in mm. Thicker pins are stronger.", minimum=1.5, maximum=20, default=4.0),
     Param("numbers", "boolean", "Engrave a number on each cut face so you know which part goes where.", default=True),
-    Param("clearance_mm", "number", "How much wiggle room each pin has in its hole, in mm. 0.3 suits most printers — raise it if the parts are stiff to push together, lower it if they wobble.", minimum=0.1, maximum=0.6, default=0.3),
+    Param("clearance_mm", "number", "How much wiggle room each pin has in its hole, in mm. 0.3 suits most printers. Raise it if the parts are stiff to push together, lower it if they wobble.", minimum=0.1, maximum=0.6, default=0.3),
 ]
 
 
@@ -1337,9 +1442,9 @@ def split_to_fit(mesh, bed_x, bed_y, bed_z, pins, pin_mm, numbers, clearance_mm)
 @action(
     "add_hole",
     "Add a hole",
-    "Drills a round hole into the surface — for a screw, magnet, cable or any other insert.",
+    "Drills a round hole into the surface, for a screw, magnet, cable or any other insert.",
     [
-        Param("point", "numbers", "Where to drill — click on the surface where you want the hole.", minimum=3, maximum=3),
+        Param("point", "numbers", "Where to drill: click on the surface where you want the hole.", minimum=3, maximum=3),
         Param("direction", "numbers", "Which way the hole goes into the model (set automatically when you click).", minimum=3, maximum=3),
         Param("diameter_mm", "number", "How wide the hole is, in mm. 3.2 mm fits an M3 screw.", minimum=0.5, maximum=200, default=3.2),
         Param("depth_mm", "number", "How deep the hole is, in mm. Set to 0 to go all the way through.", minimum=0, maximum=5000, default=0.0),
@@ -1395,7 +1500,7 @@ def extend_break(mesh, point, length_mm, follow_curve, taper):
 @action(
     "hollow",
     "Hollow for resin",
-    "Makes the inside of the model hollow so resin printers use less resin. Adds drain holes at the bottom so liquid resin can pour out after printing. Not needed for filament printers — the slicer handles that.",
+    "Makes the inside of the model hollow so resin printers use less resin. Adds drain holes at the bottom so liquid resin can pour out after printing. Not needed for filament printers: the slicer handles that.",
     [
         Param("wall_mm", "number", "How thick the outer shell should be, in mm. Thicker = stronger but uses more resin.", minimum=0.8, maximum=20, default=2.0),
         Param("drain_holes", "boolean", "Add holes at the bottom so liquid resin can drain out after printing.", default=True),

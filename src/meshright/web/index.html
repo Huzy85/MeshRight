@@ -268,6 +268,12 @@
         <span>Click the separate piece you want to erase</span>
         <button type="button" id="piece-cancel">Cancel</button>
       </div>
+      <div id="tool-bar" class="pill-bar top" hidden>
+        <span id="tool-bar-text"></span>
+        <button type="button" id="tool-bar-undo">Remove last</button>
+        <button type="button" id="tool-bar-cancel">Cancel</button>
+      </div>
+      <canvas id="photo-thumb" hidden aria-label="Your photo with the spots you clicked"></canvas>
       <div id="pick-bar" class="pill-bar top" hidden>
         <span id="pick-text">Click 3 or more spots that should touch the bed</span>
         <button type="button" id="pick-undo">Remove last</button>
@@ -397,6 +403,44 @@
             <input id="merge-input" type="file" accept=".stl,.obj,.ply,.3mf,.glb,.gltf,.off,.amf,.usd,.usda,.usdc,.usdz,.xyz,.asc,.pts,.e57,.las,.laz" hidden>
           </div>
           <p class="hint">Erase things you do not want, such as the table a scanner picked up. Give open surfaces like face scans a printable thickness. Combine adds a stand or handle, or cuts a shape out. Merge scans taken from different sides.</p>
+        </section>
+
+        <section id="sec-scan">
+          <h2>Scan repair</h2>
+          <div class="row">
+            <button type="button" class="soft" data-tool="scan_to_print" title="One step for a raw scan: removes the scan table, smooths the surface, trims the triangle count and closes the model">Scan to print</button>
+            <button type="button" class="soft" data-tool="remove_base" title="Cuts away the table or turntable the scanner picked up under the object, and closes the bottom">Remove scan table</button>
+          </div>
+          <div class="row">
+            <button type="button" class="soft" data-tool="smooth_scan" title="Takes the grainy noise off a scanned surface">Smooth scan</button>
+            <button type="button" class="soft" data-tool="remesh" title="Rebuilds the surface from triangles that are all about the same size. The shape stays the same.">Even out triangles</button>
+          </div>
+          <div class="row">
+            <button type="button" class="soft" data-tool="fill_curved" title="Fills holes with patches that follow the curve of the surface, so a hole in a rounded part gets a rounded patch">Fill holes</button>
+            <button type="button" class="soft" data-tool="repair_wound" title="For a ragged hole where a piece is missing: smooths the rim of the hole only, then fills it">Repair a wound</button>
+          </div>
+          <div class="row">
+            <button type="button" class="soft" data-tool="symmetry_repair" title="For a part that should be the same on both sides: rebuilds the damaged side as a mirror image of the good side">Mirror repair</button>
+            <button type="button" class="soft" id="photo-open" title="Use a photo of the part before it broke to decide which holes to fill and where the patches must stop">Photo repair</button>
+          </div>
+          <div class="row">
+            <label class="button soft" for="join-input" title="Put a snapped-off piece back on: click matching spots on both break surfaces and they are joined into one model">Join a broken piece…</label>
+            <input id="join-input" type="file" accept=".stl,.obj,.ply,.3mf,.glb,.gltf,.off,.amf,.usd,.usda,.usdc,.usdz" hidden>
+            <button type="button" class="soft" data-tool="seam_polish" title="Smooths the line where a broken piece was joined back on. Use it straight after Join a broken piece.">Polish seam</button>
+          </div>
+          <div class="row">
+            <button type="button" class="soft" id="extend-start" title="Regrows a snapped-off tab, ear or lug from the break, following the bend and taper it had">Rebuild a broken end</button>
+            <button type="button" class="soft" data-tool="curvature_map" title="Colours the model by its shape: bumps orange, dents blue, flat areas grey. Undo takes the colours off again.">Curvature map</button>
+          </div>
+          <div class="row">
+            <label class="button soft" for="accuracy-input" title="Choose the file as it was before the repair. The model is coloured to show how far the repair moved the surface.">Repair accuracy…</label>
+            <input id="accuracy-input" type="file" accept=".stl,.obj,.ply,.3mf,.glb,.gltf,.off,.amf,.usd,.usda,.usdc,.usdz" hidden>
+            <button type="button" class="soft" data-tool="analyse_mold" title="Checks whether the part can be cast in a mold, how many pieces the mold needs and which details would be lost">Check for a mold</button>
+          </div>
+          <div class="row">
+            <button type="button" class="soft" data-tool="make_mold" title="Builds a printable split mold around the part, for casting copies in silicone or resin">Make a mold</button>
+          </div>
+          <p class="hint">For scans and broken parts. Scan to print does the usual clean-up in one go. The colour maps are only a view: Undo takes them off, and they are never saved into your file.</p>
         </section>
 
         <details class="disclosure" id="details-disclosure">
@@ -743,6 +787,54 @@
         <button type="button" id="ai-test">Test</button>
         <button type="button" id="ai-save" class="primary">Save</button>
         <button type="submit" value="close" formnovalidate>Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="tool-dialog" aria-labelledby="tool-title">
+    <form method="dialog">
+      <h2 id="tool-title"></h2>
+      <p class="sub" id="tool-sub"></p>
+      <div class="fields one" id="tool-fields"></div>
+      <ul class="options" id="tool-options"></ul>
+      <p class="hint" id="tool-hint" hidden></p>
+      <div class="dialog-actions">
+        <button type="submit" value="apply" class="primary" id="tool-apply">Apply</button>
+        <button type="submit" value="cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="photo-dialog" aria-labelledby="photo-title">
+    <form method="dialog">
+      <h2 id="photo-title">Photo repair</h2>
+      <p class="sub">Use a photo of the part before it broke, or of an identical part, taken from the side the damage is on with a plain background. Click at least 4 spots on the photo that you can also find on the scan, such as corners, holes and marks. Spread them wide. Then click the same spots on the model, in the same order.</p>
+      <div class="row">
+        <label class="button soft" for="photo-input">Choose a photo…</label>
+        <input id="photo-input" type="file" accept="image/jpeg,image/png" hidden>
+        <button type="button" class="soft" id="photo-undo" disabled>Remove last spot</button>
+      </div>
+      <canvas id="photo-canvas" hidden aria-label="Your photo. Click a spot to mark it."></canvas>
+      <p class="hint" id="photo-count">No photo chosen yet.</p>
+      <details class="disclosure">
+        <summary>If the outline of the part is not found</summary>
+        <div class="fields one">
+          <label class="field" title="How different the part must be from the background to be picked out. Lower picks up more; raise it if the background is taken for the part."><span>Background difference</span><input id="photo-threshold" type="number" min="5" max="100" step="1" value="30"></label>
+        </div>
+      </details>
+      <div class="dialog-actions">
+        <button type="submit" value="apply" class="primary" id="photo-next" disabled>Next: click them on the model</button>
+        <button type="submit" value="cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="note-dialog" aria-labelledby="note-title">
+    <form method="dialog">
+      <h2 id="note-title"></h2>
+      <p id="note-text"></p>
+      <div class="dialog-actions">
+        <button type="submit" value="ok" class="primary">OK</button>
       </div>
     </form>
   </dialog>
