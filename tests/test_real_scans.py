@@ -102,7 +102,7 @@ def test_remesh_teapot_reduces_triangle_count():
     m = _web("teapot")
     result, note = run_action(m, "remesh", {"target_triangles": 5000, "smooth": False})
     assert len(result.faces) >= 1000
-    assert "→" in note
+    assert "became" in note
 
 
 @pytest.mark.slow
@@ -141,7 +141,7 @@ def test_remesh_fan_shroud_near_target():
     # Allow up to 2x overshoot — simplification has a diminishing-returns ceiling
     assert len(result.faces) <= 5000 * 2
     assert len(result.faces) >= 1000
-    assert "→" in note
+    assert "became" in note
 
 
 def test_remesh_filament_guide_near_target():
@@ -149,7 +149,7 @@ def test_remesh_filament_guide_near_target():
     m = _nas("filament_guide")  # 16 k faces
     result, note = run_action(m, "remesh", {"target_triangles": 5000, "smooth": False})
     assert 1000 <= len(result.faces) <= 30000
-    assert "→" in note
+    assert "became" in note
 
 
 def test_remesh_smok_reduces_high_poly():
@@ -157,7 +157,7 @@ def test_remesh_smok_reduces_high_poly():
     m = _nas("smok")           # 242 k faces, open
     result, note = run_action(m, "remesh", {"target_triangles": 20000, "smooth": False})
     assert len(result.faces) < len(m.faces)
-    assert "→" in note
+    assert "became" in note
 
 
 def test_remesh_rpi_arm_edge_uniformity():
@@ -337,7 +337,7 @@ def test_mold_build_large_mainframe():
 
 @pytest.mark.slow
 def test_photo_repair_teapot_with_synthetic_photo():
-    """photo_repair with a synthetic photo on the open teapot completes."""
+    """photo_repair refuses made-up spots on the open teapot."""
     m = _web("teapot")
     photo_b64 = _synthetic_photo_b64(300, 300)
     lo, hi = m.bounds
@@ -349,15 +349,16 @@ def test_photo_repair_teapot_with_synthetic_photo():
         f"{cx[0]:.2f},{hi[1]:.2f},{lo[2]:.2f},"
         f"{lo[0]:.2f},{lo[1]:.2f},{hi[2]:.2f}"
     )
-    result, note = run_action(m, "photo_repair", {
-        "photo_data": photo_b64, "pts2d": pts2d, "pts3d": pts3d, "bg_threshold": 30,
-    })
-    assert len(result.faces) >= len(m.faces) - 10
-    assert isinstance(note, str)
+    # These spots are made up and do not match the photo, so the repair must refuse
+    # in plain words instead of guessing. Matching spots are covered in test_scan_tools_nov.
+    with pytest.raises(ActionError, match="do not line up"):
+        run_action(m, "photo_repair", {
+            "photo_data": photo_b64, "pts2d": pts2d, "pts3d": pts3d, "bg_threshold": 30,
+        })
 
 
 def test_photo_repair_dragon_head_with_synthetic_photo():
-    """photo_repair on an organic NAS model completes without crash."""
+    """photo_repair refuses made-up spots on an organic NAS model."""
     m = _nas("dragon_head")
     photo_b64 = _synthetic_photo_b64(250, 250)
     lo, hi = m.bounds
@@ -369,10 +370,12 @@ def test_photo_repair_dragon_head_with_synthetic_photo():
         f"{cx[0]:.2f},{hi[1]:.2f},{lo[2]:.2f},"
         f"{lo[0]:.2f},{lo[1]:.2f},{hi[2]:.2f}"
     )
-    result, note = run_action(m, "photo_repair", {
-        "photo_data": photo_b64, "pts2d": pts2d, "pts3d": pts3d, "bg_threshold": 30,
-    })
-    assert len(result.faces) >= len(m.faces) - 10
+    # These spots are made up and do not match the photo, so the repair must refuse
+    # in plain words instead of guessing. Matching spots are covered in test_scan_tools_nov.
+    with pytest.raises(ActionError, match="do not line up"):
+        run_action(m, "photo_repair", {
+            "photo_data": photo_b64, "pts2d": pts2d, "pts3d": pts3d, "bg_threshold": 30,
+        })
 
 
 def test_photo_repair_bad_image_raises():

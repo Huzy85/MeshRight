@@ -292,18 +292,15 @@ def test_deviation_map_detects_change_fan_shroud():
 
 
 def test_deviation_map_identical_mesh_all_neutral():
-    """Deviation map of identical mesh has near-zero median deviation note."""
+    """Repair accuracy of a model against itself reports no movement."""
     m = _nas("shelf_bracket")
     _register_pending("ref_bracket", m.copy())
     result, note = run_action(m, "deviation_map", {"reference": "ref_bracket"})
     assert result.visual is not None
-    # Note should confirm median ≈ 0 for identical mesh
-    assert "median" in note.lower()
-    # All vertices should be green — parse median from the note (e.g. "median 0.00 mm")
+    # Compared with itself, nothing has moved: every figure in the note is zero.
     import re
-    m_median = re.search(r"median\s+([\d.]+)\s*mm", note)
-    if m_median:
-        assert float(m_median.group(1)) < 1.0
+    figures = [float(x) for x in re.findall(r"([\d.]+) mm", note.split("Green")[0])]
+    assert len(figures) == 3 and max(figures) < 0.01, note
 
 
 def test_deviation_map_noisy_vs_clean():

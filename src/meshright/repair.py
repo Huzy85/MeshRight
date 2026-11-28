@@ -700,12 +700,16 @@ def surface_deviation(mesh: trimesh.Trimesh, reference: trimesh.Trimesh) -> np.n
     if len(reference.faces) == 0 or len(points) == 0:
         return np.zeros(len(points))
     samples, owner = trimesh.sample.sample_surface(reference, DEVIATION_SAMPLES, seed=0)
-    samples = np.vstack([samples, reference.triangles_center])
-    owner = np.concatenate([owner, np.arange(len(reference.faces))])
+    # Long thin triangles get few random points, so every triangle also gives its
+    # centre, its three corners and the middle of each side.
+    triangles = reference.triangles
+    count = len(reference.faces)
+    middles = (triangles + np.roll(triangles, -1, axis=1)) / 2
+    samples = np.vstack([samples, reference.triangles_center, triangles.reshape(-1, 3), middles.reshape(-1, 3)])
+    owner = np.concatenate([owner, np.arange(count), np.repeat(np.arange(count), 3), np.repeat(np.arange(count), 3)])
     near = min(DEVIATION_NEAR, len(samples))
     _, idx = cKDTree(samples).query(points, k=near)
     idx = idx.reshape(len(points), near)
-    triangles = reference.triangles
     best = np.full(len(points), np.inf)
     for k in range(near):
         closest = trimesh.triangles.closest_point(triangles[owner[idx[:, k]]], points)
