@@ -36,6 +36,12 @@ playwright install chromium
 pytest tests/test_ui_browser.py
 ```
 
+`tools/check.sh` runs the tests in small batches and stops at the first batch
+that fails. `tools/check.sh --all` adds the slow tests (they download real
+models) and the browser tests. GitHub runs the normal tests and the browser
+tests on every push, and again every Monday to catch a change in a library
+MeshRight depends on.
+
 Run the app with `meshright` and open http://127.0.0.1:8765.
 
 To build the one-file app for your own computer:

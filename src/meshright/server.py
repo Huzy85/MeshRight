@@ -831,6 +831,47 @@ async def export(doc_id: str, format: str = "stl") -> Response:
     return Response(content=data, media_type=EXPORT_FORMATS[fmt], headers={"Content-Disposition": _attachment(filename)})
 
 
+OUTLINE_FORMATS = {"dxf": "image/vnd.dxf", "svg": "image/svg+xml"}
+
+
+@app.get("/api/doc/{doc_id}/outline")
+async def outline(doc_id: str, axis: str = "z", at: float = 0.5, format: str = "svg", download: bool = False) -> Response:
+    """The flat outline of the model where a cut crosses it, as a DXF or SVG
+    drawing in millimetres, for tracing and extruding in a CAD program.
+    ``axis`` is the direction cut across (z is a level cut), ``at`` how far
+    along the model the cut sits, from 0 to 1."""
+    import math
+
+    from . import cad
+
+    fmt = format.lower()
+    if fmt not in OUTLINE_FORMATS:
+        raise HTTPException(status_code=400, detail="Save the outline as dxf or svg.")
+    if not math.isfinite(at):
+        raise HTTPException(status_code=400, detail="The cut position must be a number from 0 to 1.")
+    doc = _get(doc_id)
+
+    def work():
+        shape = cad.outline(_real(doc.snapshot()), axis.lower(), at)
+        return shape, (cad.to_dxf(shape) if fmt == "dxf" else cad.to_svg(shape))
+
+    try:
+        shape, text = await run_in_threadpool(work)
+    except cad.CadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    headers = {
+        "X-Outline-Height": f"{shape.height:.2f}",
+        "X-Outline-Span": f"{shape.span:.2f}",
+        "X-Outline-Shapes": str(len(shape.paths)),
+        "X-Outline-Circles": str(shape.circles),
+        "X-Outline-Open": str(sum(1 for p in shape.paths if not p.closed and not p.circle)),
+    }
+    if download:
+        name = f"{_stem(doc.name)}-outline-{axis.lower()}{shape.height:.1f}mm.{fmt}"
+        headers["Content-Disposition"] = _attachment(name)
+    return Response(content=text.encode("utf-8"), media_type=OUTLINE_FORMATS[fmt], headers=headers)
+
+
 @app.get("/api/doc/{doc_id}/export-colours")
 async def export_colours(doc_id: str, colours: int = 4) -> Response:
     """A 3MF painted for multi-colour printing (Bambu Studio, PrusaSlicer,

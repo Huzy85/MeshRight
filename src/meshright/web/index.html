@@ -440,6 +440,14 @@
           <div class="row">
             <button type="button" class="soft" data-tool="make_mold" title="Builds a printable split mold around the part, for casting copies in silicone or resin">Make a mold</button>
           </div>
+          <h3 class="subhead">Take it into CAD</h3>
+          <div class="row">
+            <button type="button" class="soft" data-tool="prepare_for_cad" title="Cuts the triangle count to what a CAD program can convert, stands the model square on its flat faces and puts the origin under its middle">Prepare for CAD</button>
+            <button type="button" class="soft" data-tool="measure_for_cad" title="Lists the overall size, where each flat face sits, and every round hole and shaft with its diameter and centre. Nothing is changed.">Measure for CAD</button>
+          </div>
+          <div class="row">
+            <button type="button" class="soft" id="outline-start" title="Saves the flat outline of the model at any height as a DXF or SVG drawing, to trace and extrude in a CAD program">Outline drawing…</button>
+          </div>
           <p class="hint">For scans and broken parts. Scan to print does the usual clean-up in one go. The colour maps are only a view: Undo takes them off, and they are never saved into your file.</p>
         </section>
 
@@ -835,6 +843,30 @@
       <p id="note-text"></p>
       <div class="dialog-actions">
         <button type="submit" value="ok" class="primary">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="outline-dialog" aria-labelledby="outline-title">
+    <form method="dialog">
+      <h2 id="outline-title">Outline drawing</h2>
+      <p class="sub">Cuts the model with a flat plane and saves the outline as a drawing in millimetres. Open it in a CAD sketch and extrude it. Round holes are saved as true circles.</p>
+      <div class="fields">
+        <label class="field"><span>Looking from</span>
+          <select id="outline-axis">
+            <option value="z">Above (a level cut)</option>
+            <option value="y">The front</option>
+            <option value="x">The side</option>
+          </select>
+        </label>
+        <label class="field outline-height"><span>Cut position</span><input id="outline-at" type="range" min="0" max="100" step="0.5" value="50" aria-describedby="outline-text"></label>
+      </div>
+      <div class="outline-view"><img id="outline-preview" alt="Preview of the outline at this cut"></div>
+      <p class="hint" id="outline-text" role="status">Cutting…</p>
+      <div class="dialog-actions">
+        <button type="button" class="primary" id="outline-dxf">Save DXF</button>
+        <button type="button" id="outline-svg">Save SVG</button>
+        <button type="submit" value="close">Close</button>
       </div>
     </form>
   </dialog>

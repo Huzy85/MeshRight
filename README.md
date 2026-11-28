@@ -173,6 +173,30 @@ opens a short dialog with plain settings. They are also available through
   mold with a pour hole, air vents, alignment pins, bolt holes and optional
   printable clamps.
 
+**Take it into CAD**
+
+A scan is a skin of triangles. A CAD program wants sketches and solids. These
+three tools, under **Scan repair** in Advanced mode, close most of that gap
+for mechanical parts. They do not turn a scan into an editable CAD model by
+themselves, and they do not suit organic shapes such as figures.
+
+- **Prepare for CAD**: cuts the triangle count to a number a CAD program can
+  convert (10,000 unless you choose another), stands the part square on its
+  flat faces, sits it on zero and puts the origin under its middle. Flat areas
+  are merged first, which costs no accuracy. If going lower would change the
+  shape, it stops and says so. Export as STL, OBJ or 3MF and import that. In
+  Fusion the convert tool is on the Mesh tab in the Design workspace, under
+  Modify > Convert Mesh.
+- **Measure for CAD**: lists the overall size, where each flat face sits, and
+  every round hole and shaft with its diameter, centre and depth. Use it as a
+  checklist when you redraw the part. Nothing is changed. On a clean model
+  the numbers are exact. On a scan they are as good as the scan, so check a
+  hole that matters with calipers.
+- **Outline drawing**: cuts the model with a flat plane at any height, from
+  the top, front or side, and saves the outline as DXF or SVG in millimetres.
+  Round holes are saved as true circles. Open it in a CAD sketch and extrude.
+  If the program asks for units, choose mm.
+
 ## Ask AI
 
 MeshRight works fully without AI. If you want, you can connect an AI service
@@ -307,6 +331,9 @@ to paste:
 ```bash
 meshright mcp --show-config
 ```
+
+It can also get a part ready for CAD: prepare it, measure its holes and flat
+faces, and save an outline drawing as DXF or SVG (`export_outline`).
 
 It prints the lines and says where they go for each app (for Claude Desktop:
 Settings, Developer, Edit Config). From the downloaded app, run the same

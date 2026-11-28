@@ -803,6 +803,8 @@ const BUSY_TEXT = {
   deviation_map: 'Measuring how far the repair moved the surface…',
   analyse_mold: 'Checking the part for a mold…',
   make_mold: 'Building the mold. This can take a minute…',
+  prepare_for_cad: 'Getting the model ready for CAD…',
+  measure_for_cad: 'Measuring flat faces and round holes…',
   combine_models: 'Combining…',
   cut_in_two: 'Cutting…',
   hollow: 'Hollowing…',
@@ -2105,6 +2107,13 @@ const TOOLS = {
     fields: { detail_mm: { label: 'Most the surface may move', unit: 'mm', step: 0.1 } },
   },
   curvature_map: { title: 'Curvature map' },
+  prepare_for_cad: {
+    title: 'Prepare for CAD', go: 'Prepare',
+    sub: 'Gets the model ready to open in a CAD program such as Fusion or FreeCAD: fewer triangles, standing square on its flat faces, sitting on zero with the origin under its middle. Afterwards use Export, then bring the file into your CAD program as a mesh.',
+    fields: { triangles: { label: 'Triangles to keep', step: 500, tip: 'CAD programs turn every triangle into a face. About 10,000 keeps them quick.' } },
+    hint: 'Close any holes first (Make Solid) if you want a solid body in CAD and not a hollow skin.',
+  },
+  measure_for_cad: { title: 'Measure for CAD', note: true },
   analyse_mold: {
     title: 'Check for a mold', go: 'Check', note: true,
     sub: 'Checks whether the part can be cast in a mold: which way the mold should split, how many pieces it needs and which details would be lost. Nothing on the model is changed.',
@@ -2259,6 +2268,83 @@ $('tool-dialog').addEventListener('close', () => {
 for (const button of document.querySelectorAll('[data-tool]')) {
   button.addEventListener('click', () => openTool(button.dataset.tool));
 }
+
+// ---------------------------------------------------------------- outline drawing for CAD
+
+let outlineTimer = null;
+let outlineTurn = 0;
+
+function outlineUrl(format, save) {
+  const at = Number($('outline-at').value) / 100;
+  return `api/doc/${docId}/outline?axis=${$('outline-axis').value}&at=${at}&format=${format}${save ? '&download=true' : ''}`;
+}
+
+async function drawOutline() {
+  const turn = ++outlineTurn;
+  const text = $('outline-text');
+  const view = $('outline-preview');
+  let res;
+  try {
+    res = await fetch(outlineUrl('svg', false));
+  } catch {
+    if (turn === outlineTurn) text.textContent = 'Could not reach MeshRight. Is it still running?';
+    return;
+  }
+  if (turn !== outlineTurn) return;  // the slider has moved on
+  const ok = res.ok;
+  $('outline-dxf').disabled = !ok;
+  $('outline-svg').disabled = !ok;
+  if (!ok) {
+    view.removeAttribute('src');
+    text.textContent = errorText(await res.json().catch(() => ({})), res.status);
+    return;
+  }
+  const blob = await res.blob();
+  if (turn !== outlineTurn) return;
+  if (view.src) URL.revokeObjectURL(view.src);
+  view.src = URL.createObjectURL(blob);
+  const shapes = Number(res.headers.get('x-outline-shapes'));
+  const circles = Number(res.headers.get('x-outline-circles'));
+  const open = Number(res.headers.get('x-outline-open'));
+  let line = `Cut ${res.headers.get('x-outline-height')} mm along a model ${res.headers.get('x-outline-span')} mm long: `
+    + `${shapes} outline${shapes === 1 ? '' : 's'}`;
+  if (circles) line += `, ${circles} of them round`;
+  line += '.';
+  if (open) line += ` ${open} did not close into a loop, because the model has holes there. Run Make Solid first for a clean drawing.`;
+  text.textContent = line;
+}
+
+function queueOutline() {
+  clearTimeout(outlineTimer);
+  outlineTimer = setTimeout(drawOutline, 120);
+}
+
+$('outline-start').addEventListener('click', () => {
+  if (!docId || busy) return;
+  exitModes();
+  $('outline-text').textContent = 'Cutting…';
+  $('outline-dialog').showModal();
+  drawOutline();
+});
+$('outline-axis').addEventListener('change', drawOutline);
+$('outline-at').addEventListener('input', queueOutline);
+for (const format of ['dxf', 'svg']) {
+  $(`outline-${format}`).addEventListener('click', async () => {
+    try {
+      await download(outlineUrl(format, true), `outline.${format}`);
+      $('outline-text').textContent = `Saved as ${format.toUpperCase()}, in millimetres. If your CAD program asks for units, choose mm.`;
+    } catch (err) {
+      $('outline-text').textContent = err.message;
+    }
+  });
+}
+$('outline-dialog').addEventListener('close', () => {
+  outlineTurn += 1;
+  clearTimeout(outlineTimer);
+  const view = $('outline-preview');
+  if (view.src) URL.revokeObjectURL(view.src);
+  view.removeAttribute('src');
+});
 
 $('join-input').addEventListener('change', (e) => {
   const file = e.target.files[0];

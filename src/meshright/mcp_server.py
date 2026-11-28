@@ -176,6 +176,42 @@ def export_colours(path: str, out: str | None = None, colours: int = 4, overwrit
     return {"file": str(source), "output": str(target), "colours": summary}
 
 
+def export_outline(path: str, out: str | None = None, axis: str = "z", at: float = 0.5, format: str = "dxf",
+                   overwrite: bool = False) -> dict:
+    """Write a flat outline drawing of a model for a CAD program to sketch
+    over: a DXF or SVG, true size in millimetres, cut straight through the
+    model. axis is the direction to look along ("z" from above, "y" from the
+    front, "x" from the side) and at is how far up the model to cut, from 0
+    (bottom) to 1 (top). Round holes come out as true circles. Run the
+    prepare_for_cad action first on a model that does not stand square."""
+    from . import cad
+
+    try:
+        source = _source(path)
+        fmt = str(format).lower().lstrip(".")
+        if fmt not in ("dxf", "svg"):
+            raise ValueError("The format must be dxf or svg.")
+        shape = cad.outline(load_mesh(source), str(axis).lower(), float(at))
+        target = Path(out).expanduser() if out else source.with_name(f"{source.stem}-outline.{fmt}")
+        if target.is_dir() or not target.suffix:
+            target = target / f"{source.stem}-outline.{fmt}"
+        if target.suffix.lower() != f".{fmt}":
+            target = target.with_suffix(f".{fmt}")
+        if target.exists() and not overwrite:
+            raise ValueError(f"{target} already exists. Choose another name, or pass overwrite=true to replace it.")
+        if not target.parent.exists() and not target.parent.parent.is_dir():
+            raise ValueError(f"The folder {target.parent.parent} does not exist.")
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(cad.to_dxf(shape) if fmt == "dxf" else cad.to_svg(shape), encoding="ascii")
+    except (MeshLoadError, OSError, ValueError) as exc:
+        return {"file": path, "error": str(exc)}
+    return {
+        "file": str(source), "output": str(target), "height_mm": round(shape.height, 3),
+        "shapes": len(shape.paths), "circles": shape.circles,
+        "open_lines": sum(1 for p in shape.paths if not p.closed),
+    }
+
+
 def printer() -> dict:
     """The printer MeshRight is set up for (bed size, nozzle, material, pin
     clearance), or the defaults if none has been chosen yet."""
@@ -183,7 +219,7 @@ def printer() -> dict:
     return {"chosen": chosen, **current.to_dict()}
 
 
-TOOLS = (check_model, list_actions, apply_actions, fix_model, export_colours, printer)
+TOOLS = (check_model, list_actions, apply_actions, fix_model, export_colours, export_outline, printer)
 
 
 def build_server():
@@ -197,7 +233,8 @@ def build_server():
             "MeshRight checks and fixes 3D scans and models for 3D printing. Start with check_model on a "
             "file path; it lists problems and suggested fixes. Use fix_model for the one-click cleanup, "
             "or list_actions and apply_actions for specific changes (cut to fit the bed, scale, add a "
-            "base, thicken, and so on). Files are only ever read from and written to the user's computer."
+            "base, thicken, prepare for CAD, and so on). export_outline writes a DXF or SVG drawing of a "
+            "slice through the model for sketching over in CAD. Files are only ever read from and written to the user's computer."
         ),
     )
     for tool in TOOLS:

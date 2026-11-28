@@ -1514,3 +1514,71 @@ def hollow(mesh, wall_mm, drain_holes, hole_mm):
         return repair.hollow(mesh, wall_mm, drain_holes, hole_mm)
     except ValueError as exc:
         raise ActionError(str(exc)) from exc
+
+
+# ---------------------------------------------------------------- getting ready for CAD
+
+
+@action(
+    "prepare_for_cad",
+    "Prepare for CAD",
+    "Gets the model ready to open in a CAD program such as Fusion or FreeCAD. "
+    "It cuts the triangle count down to what a CAD program can convert, stands the model square "
+    "on its flat faces, sits it on zero and puts the origin under its middle. "
+    "Export it afterwards as STL, OBJ or 3MF and bring it into your CAD program as a mesh.",
+    [Param("triangles", "number",
+           "About how many triangles to keep. CAD programs turn every triangle into a face, "
+           "so 10,000 keeps them quick. Go higher only if fine detail matters more than speed.",
+           minimum=500, maximum=500_000, default=10_000)],
+)
+def prepare_for_cad(mesh, triangles):
+    from . import cad, repair
+
+    result, done = cad.prepare(mesh, int(triangles))
+    parts = []
+    if done["after"] < done["before"]:
+        parts.append(f"Reduced from {done['before']:,} to {done['after']:,} triangles.")
+    else:
+        parts.append(f"Kept all {done['after']:,} triangles, already light enough.")
+    if done["held"]:
+        parts.append("It stopped there because going lower would have changed the shape.")
+    if done["turned"] > 0.01:
+        parts.append(f"Turned it {done['turned']:.1f} degrees so its flat faces line up with the axes.")
+    elif done["squared"]:
+        parts.append("Its flat faces already line up with the axes.")
+    else:
+        parts.append("No large flat faces to square it to, so it was left facing the way it was.")
+    x, y, z = done["size"]
+    parts.append(
+        f"It now sits on zero with the origin under its middle. "
+        f"Size: {x:.2f} mm left to right, {y:.2f} mm front to back, {z:.2f} mm tall."
+    )
+    if done["after"] < done["before"]:
+        was = mesh.copy()
+        was.apply_transform(done["placed"])
+        parts.append(repair.describe_change(repair.surface_change(was, result)).capitalize() + ".")
+    if not done["closed"]:
+        parts.append(
+            "The model still has holes, so a CAD program will open it as a hollow skin, not a solid. "
+            "Run Make Solid first if you need a solid."
+        )
+    if done["after"] > 12_000:
+        parts.append("The more triangles a model has, the slower a CAD program is at converting it.")
+    return result, " ".join(p for p in parts if p)
+
+
+@action(
+    "measure_for_cad",
+    "Measure for CAD",
+    "Lists the sizes you need to redraw the part in a CAD program: the overall size, "
+    "where each flat face sits, and every round hole and shaft with its diameter and centre. "
+    "Nothing is changed. For exact figures run Prepare for CAD first, so the part stands square.",
+    [],
+)
+def measure_for_cad(mesh):
+    from . import cad
+
+    try:
+        return mesh, cad.describe(cad.measure(mesh))
+    except cad.CadError as exc:
+        raise ActionError(str(exc)) from exc

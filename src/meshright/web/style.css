@@ -1075,3 +1075,13 @@ body[data-mode="advanced"].panel-hidden #panel { display: none; }
 #viewer #photo-thumb[hidden] { display: none; }
 #viewer #photo-thumb { position: absolute; right: 16px; top: 170px; z-index: 6; width: 200px; height: auto; cursor: default; border-radius: 10px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25); pointer-events: none; }
 #note-text { white-space: pre-line; margin: 8px 0 0; }
+
+/* ------------------------------------------------------------ outline drawing for CAD */
+#sec-scan .subhead { margin: 14px 0 6px; font: 600 12px/1.2 var(--font); color: var(--secondary); }
+#outline-dialog { width: min(560px, calc(100% - 32px)); }
+#outline-dialog .fields { grid-template-columns: minmax(0, 190px) 1fr; align-items: end; }
+#outline-dialog input[type="range"] { width: 100%; accent-color: var(--accent); }
+/* The drawing is black lines, so it sits on white paper in both themes. */
+.outline-view { margin-top: 12px; height: 260px; display: grid; place-items: center; padding: 10px; border-radius: 12px; background: #ffffff; border: 1px solid var(--separator); }
+.outline-view img { max-width: 100%; max-height: 240px; }
+.outline-view img:not([src]) { visibility: hidden; }

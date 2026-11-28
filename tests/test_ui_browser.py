@@ -147,3 +147,92 @@ def test_a_saved_printer_is_remembered(page):
     page.wait_for_selector("#samples .sample-list button")
     assert not page.evaluate("document.querySelector('#printer-dialog').open")
     assert page.inner_text("#printer-name").strip()
+
+
+# ---------------------------------------------------------------- taking a model into CAD
+
+
+def open_plate(page, tmp_path, turn=0.0):
+    """A drilled plate, opened in Advanced mode where the CAD tools live."""
+    from .test_cad import plate, tilted
+
+    skip_printer(page)
+    part = tilted(plate(), turn) if turn else plate()
+    page.set_input_files("#file-input", str(save(part, tmp_path, "plate.stl")))
+    page.wait_for_selector("#card:not([hidden])")
+    page.wait_for_selector("#card-body button")
+    page.click("[data-mode=advanced]")
+    page.wait_for_selector("[data-tool=prepare_for_cad]", state="visible")
+
+
+def run_tool(page, name):
+    page.click(f"[data-tool={name}]")
+    page.wait_for_selector("#tool-dialog[open]")
+    page.click("#tool-dialog button[value=apply]")
+    page.wait_for_function(
+        "() => { const s = document.querySelector('#status'); return !s.hidden && !s.textContent.includes('…'); }",
+        timeout=120000,
+    )
+    return page.inner_text("#status")
+
+
+def test_prepare_for_cad_squares_a_tilted_part_and_undo_works(page, tmp_path):
+    open_plate(page, tmp_path, turn=12)
+    assert "80 × 50 × 21 mm" not in page.inner_text("#corner-size")
+    said = run_tool(page, "prepare_for_cad")
+    assert "Turned it" in said and "12" in said
+    page.wait_for_function("document.querySelector('#corner-size').textContent.includes('80 × 50 × 21 mm')")
+    assert page.is_enabled("#undo")
+    page.click("#undo")
+    page.wait_for_function("!document.querySelector('#corner-size').textContent.includes('80 × 50 × 21 mm')")
+
+
+def test_measure_for_cad_lists_the_holes_and_changes_nothing(page, tmp_path):
+    open_plate(page, tmp_path)
+    triangles = page.inner_text("#corner-tris")
+    page.click("[data-tool=measure_for_cad]")
+    page.wait_for_selector("#note-dialog[open]", timeout=120000)
+    said = page.inner_text("#note-text")
+    assert "80.00 mm left to right, 50.00 mm front to back, 21.00 mm tall" in said
+    for size in ("5.00 mm", "8.00 mm", "12.00 mm"):
+        assert size in said
+    assert page.inner_text("#corner-tris") == triangles
+
+
+def test_outline_drawing_previews_and_saves_both_files(page, tmp_path):
+    open_plate(page, tmp_path)
+    page.click("#outline-start")
+    page.wait_for_selector("#outline-dialog[open]")
+    page.wait_for_function("document.querySelector('#outline-text').textContent.includes('outline')")
+    first = page.inner_text("#outline-text")
+    assert "1 outline, 1 of them round" in first  # half way up only the round boss is cut
+    assert page.evaluate("document.querySelector('#outline-preview').naturalWidth") > 0
+    assert page.is_enabled("#outline-dxf") and page.is_enabled("#outline-svg")
+
+    page.select_option("#outline-axis", "x")
+    page.wait_for_function("was => document.querySelector('#outline-text').textContent !== was", arg=first)
+
+    # low down the cut goes through the plate and its drilled holes
+    page.select_option("#outline-axis", "z")
+    page.evaluate("""() => { const s = document.querySelector('#outline-at'); s.value = 10;
+                             s.dispatchEvent(new Event('input', { bubbles: true })); }""")
+    page.wait_for_function("document.querySelector('#outline-text').textContent.includes('Cut 2.10 mm')")
+    assert "of them round" in page.inner_text("#outline-text")
+    for kind, start in (("dxf", "0\nSECTION"), ("svg", "<svg")):
+        with page.expect_download() as got:
+            page.click(f"#outline-{kind}")
+        path = tmp_path / got.value.suggested_filename
+        got.value.save_as(path)
+        assert path.suffix == f".{kind}"
+        text = path.read_text()
+        assert start in text[:200]
+        assert ("CIRCLE" in text) if kind == "dxf" else ("<circle" in text)
+        page.wait_for_function("document.querySelector('#outline-text').textContent.includes('Saved as')")
+    page.keyboard.press("Escape")
+    page.wait_for_function("!document.querySelector('#outline-dialog').open")
+
+
+def test_outline_drawing_needs_a_model_first(page):
+    skip_printer(page)
+    page.click("[data-mode=advanced]")
+    assert page.is_hidden("#outline-start") or page.is_disabled("#outline-start")
