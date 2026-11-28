@@ -3,6 +3,7 @@
 import base64
 import io
 import re
+import sys
 from pathlib import Path
 
 import manifold3d
@@ -204,6 +205,7 @@ def test_new_printers_are_listed():
     assert {"Bambu Lab H2S", "Creality K2", "Creality K2 Pro", "Creality K2 Plus"} <= names
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod is a no-op on Windows; AppImage executable check is Linux-only")
 def test_creality_print_is_found_as_an_appimage_on_linux(tmp_path):
     folder = tmp_path / "Applications"
     folder.mkdir()
@@ -228,8 +230,8 @@ def test_no_long_dash_or_jargon_in_what_people_read():
 
 
 def test_every_scan_repair_button_runs_a_real_tool():
-    page = (WEB / "index.html").read_text()
-    script = (WEB / "app.js").read_text()
+    page = (WEB / "index.html").read_text(encoding="utf-8")
+    script = (WEB / "app.js").read_text(encoding="utf-8")
     buttons = re.findall(r'data-tool="([a-z_]+)"', page)
     assert len(buttons) >= 10
     for name in buttons:
