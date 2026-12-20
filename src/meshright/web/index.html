@@ -193,6 +193,11 @@
       </div>
 
       <div id="status" role="status" hidden></div>
+      <div id="progress" role="status" aria-live="polite" hidden>
+        <div class="progress-top"><span id="progress-text">Working…</span><span id="progress-time"></span></div>
+        <div class="progress-track"><div id="progress-bar"></div></div>
+        <button type="button" id="progress-cancel" class="soft">Cancel</button>
+      </div>
       <div id="tip" role="note" hidden><span id="tip-text"></span><button type="button" id="tip-close">Got it</button></div>
       <canvas id="lasso-layer" hidden></canvas>
       <div id="erase-bar" class="pill-bar top" hidden>
@@ -291,12 +296,17 @@
     </section>
 
     <!-- Simple mode: a drawer that slides in. Advanced mode: docked beside the model. -->
+    <button type="button" id="panel-strip" title="Open the tools panel (T)" aria-label="Open the tools panel">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4.5 13 10l-5.5 5.5"/></svg>
+      <span>Tools</span>
+    </button>
     <div id="panel-resize" title="Drag to make the panel wider or narrower"></div>
     <aside id="panel" aria-label="Tools and details">
       <div class="panel-bar">
+        <svg class="panel-mark" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h9M15 5h2M3 10h3M9 10h8M3 15h7M13 15h4"/><circle cx="13.5" cy="5" r="1.6"/><circle cx="7.5" cy="10" r="1.6"/><circle cx="11.5" cy="15" r="1.6"/></svg>
         <strong id="panel-title">Tools and details</strong>
-        <button type="button" class="icon" id="panel-close" title="Close the panel" aria-label="Close">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+        <button type="button" class="icon" id="panel-close" title="Fold the panel away (T)" aria-label="Fold the panel away">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5"/></svg>
         </button>
       </div>
 
@@ -337,12 +347,30 @@
 
         <section id="sec-size">
           <h2>Size</h2>
-          <form id="size-form" class="fields" autocomplete="off">
-            <label class="field" title="Left to right"><span>Width</span><input id="size-x" data-axis="x" type="number" min="0.001" step="any" inputmode="decimal"><em>mm</em></label>
-            <label class="field" title="Front to back"><span>Depth</span><input id="size-y" data-axis="y" type="number" min="0.001" step="any" inputmode="decimal"><em>mm</em></label>
-            <label class="field" title="Bottom to top"><span>Height</span><input id="size-z" data-axis="z" type="number" min="0.001" step="any" inputmode="decimal"><em>mm</em></label>
+          <form id="size-form" class="params" autocomplete="off">
+            <div class="param">
+              <label class="param-name" for="size-x">Width <small>left to right</small></label>
+              <div class="param-input">
+                <span class="field"><input id="size-x" data-axis="x" type="number" min="0.001" step="any" inputmode="decimal"><em>mm</em></span>
+                <input type="range" class="size-slide" data-axis="x" min="-2" max="2" step="0.01" value="0" aria-label="Drag to make the width smaller or bigger" title="Drag left to shrink, right to grow (down to a quarter, up to four times). Let go to apply.">
+              </div>
+            </div>
+            <div class="param">
+              <label class="param-name" for="size-y">Depth <small>front to back</small></label>
+              <div class="param-input">
+                <span class="field"><input id="size-y" data-axis="y" type="number" min="0.001" step="any" inputmode="decimal"><em>mm</em></span>
+                <input type="range" class="size-slide" data-axis="y" min="-2" max="2" step="0.01" value="0" aria-label="Drag to make the depth smaller or bigger" title="Drag left to shrink, right to grow (down to a quarter, up to four times). Let go to apply.">
+              </div>
+            </div>
+            <div class="param">
+              <label class="param-name" for="size-z">Height <small>bottom to top</small></label>
+              <div class="param-input">
+                <span class="field"><input id="size-z" data-axis="z" type="number" min="0.001" step="any" inputmode="decimal"><em>mm</em></span>
+                <input type="range" class="size-slide" data-axis="z" min="-2" max="2" step="0.01" value="0" aria-label="Drag to make the height smaller or bigger" title="Drag left to shrink, right to grow (down to a quarter, up to four times). Let go to apply.">
+              </div>
+            </div>
           </form>
-          <p class="hint">Change one size and the others follow, so the shape stays the same.</p>
+          <p class="hint">Type a size or drag the slider. Change one size and the others follow, so the shape stays the same.</p>
           <label class="toggle-line"><input type="checkbox" id="toggle-coin">Show a coin next to it for scale (23 mm, like a £1 or 1 € coin)</label>
         </section>
 
@@ -495,6 +523,17 @@
           <label class="toggle-line"><input type="checkbox" id="toggle-changes">Show what changed since the original (green: untouched, red: moved 2 mm or more)</label>
           <button type="button" class="soft" id="revert" title="Go back to the file exactly as you opened it. This can be undone too." disabled>Back to the original file</button>
         </details>
+
+        <!-- Stays at the bottom of the panel while it scrolls. -->
+        <div class="panel-foot">
+          <button type="button" class="icon" id="foot-undo" title="Undo the last change (Ctrl+Z)" aria-label="Undo" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 5 4 8.5 7.5 12M4 8.5h8a4 4 0 0 1 0 8H9"/></svg>
+          </button>
+          <button type="button" class="icon" id="foot-redo" title="Redo the change you undid (Ctrl+Y)" aria-label="Redo" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 5 16 8.5 12.5 12M16 8.5H8a4 4 0 0 0 0 8h3"/></svg>
+          </button>
+          <button type="button" class="primary" id="foot-fix" title="Fix the problems the check found. You see the plan before anything changes.">Make it printable</button>
+        </div>
       </div>
     </aside>
   </main>

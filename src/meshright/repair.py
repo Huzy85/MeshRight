@@ -13,6 +13,7 @@ import numpy as np
 import trimesh
 
 from .analysis import small_pieces
+from .progress import report
 
 # An opening is the model's open edge (a face scan, a relief, a mask) rather
 # than a gap when it spans most of the model and the model is shallow behind
@@ -107,38 +108,65 @@ class CleanupPlan:
         return steps
 
 
+def _open_edges(mesh: trimesh.Trimesh) -> np.ndarray:
+    """Edges used by only one triangle, as sorted vertex pairs. One number
+    per edge is sorted instead of rows: much quicker on big scans."""
+    edges = np.asarray(mesh.edges_sorted, dtype=np.int64)
+    if len(edges) == 0:
+        return edges.reshape(0, 2)
+    width = int(edges.max()) + 1
+    key = edges[:, 0] * width + edges[:, 1]
+    unique, counts = np.unique(key, return_counts=True)
+    single = unique[counts == 1]
+    return np.column_stack([single // width, single % width])
+
+
 def _loops(mesh: trimesh.Trimesh) -> list[np.ndarray]:
     """Boundary loops as lists of vertex indices."""
-    unique, counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
-    open_edges = unique[counts == 1]
+    open_edges = _open_edges(mesh)
     if len(open_edges) == 0:
         return []
     return [np.array(sorted(c)) for c in trimesh.graph.connected_components(open_edges, min_len=1)]
 
 
 def _hole_info(mesh: trimesh.Trimesh) -> list[Hole]:
-    unique, counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
-    open_edges = unique[counts == 1]
+    open_edges = _open_edges(mesh)
     if len(open_edges) == 0:
         return []
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
     from .orient import fit_plane
 
+    # Label each open edge by its loop in one pass (a per-loop search was
+    # loops x edges: minutes on a rough scan with thousands of tiny gaps).
+    used, local = np.unique(open_edges, return_inverse=True)
+    local = local.reshape(-1, 2)
+    graph = coo_matrix((np.ones(len(local)), (local[:, 0], local[:, 1])), shape=(len(used), len(used)))
+    count, vertex_label = connected_components(graph, directed=False)
+    edge_label = vertex_label[local[:, 0]]
     lengths = np.linalg.norm(mesh.vertices[open_edges[:, 0]] - mesh.vertices[open_edges[:, 1]], axis=1)
+    perimeters = np.bincount(edge_label, weights=lengths, minlength=count)
+    edge_counts = np.bincount(edge_label, minlength=count)
+    points_all = mesh.vertices[used]
+    lo = np.full((count, 3), np.inf)
+    hi = np.full((count, 3), -np.inf)
+    np.minimum.at(lo, vertex_label, points_all)
+    np.maximum.at(hi, vertex_label, points_all)
+    spans = np.linalg.norm(hi - lo, axis=1)
+    sizes = np.bincount(vertex_label, minlength=count)
     diagonal = float(np.linalg.norm(mesh.extents))
     holes = []
-    for loop in trimesh.graph.connected_components(open_edges, min_len=1):
-        in_loop = np.isin(open_edges[:, 0], list(loop))
-        perimeter = float(lengths[in_loop].sum())
-        points = mesh.vertices[list(loop)]
-        across = float(np.linalg.norm(points.max(axis=0) - points.min(axis=0)))
+    for label in range(count):
+        across = float(spans[label])
         is_outline = False
-        if across >= OPEN_EDGE_SPAN_SHARE * diagonal and len(points) >= 3:
-            _, normal = fit_plane(points)
+        if across >= OPEN_EDGE_SPAN_SHARE * diagonal and sizes[label] >= 3:
+            _, normal = fit_plane(points_all[vertex_label == label])
             depth = float(np.ptp(mesh.vertices @ normal))
             is_outline = depth <= OPEN_EDGE_MAX_DEPTH * across
         holes.append(Hole(
-            edges=int(in_loop.sum()),
-            perimeter_mm=round(perimeter, 3),
+            edges=int(edge_counts[label]),
+            perimeter_mm=round(float(perimeters[label]), 3),
             across_mm=round(across, 3),
             fill=not is_outline,
             reason="it looks like the open edge of the model, not a gap" if is_outline else "",
@@ -407,7 +435,8 @@ def even_triangles(mesh: trimesh.Trimesh, target: int, rounds: int = 4) -> trime
     weight = np.zeros(len(v))  # the area each fine corner stands for
     np.add.at(weight, f.ravel(), np.repeat(fine.area_faces / 3.0, 3))
     seeds, _ = trimesh.sample.sample_surface_even(fine, points, seed=0)
-    for _ in range(rounds):
+    for done_rounds in range(rounds):
+        report(0.2 + 0.6 * done_rounds / max(rounds, 1), "Evening out triangles")
         _, owner = cKDTree(seeds).query(v)
         total = np.bincount(owner, weights=weight, minlength=len(seeds))
         middle = np.column_stack([np.bincount(owner, weights=weight * v[:, k], minlength=len(seeds)) for k in range(3)])
@@ -450,9 +479,13 @@ def boundary_loops(mesh: trimesh.Trimesh) -> list[list[int]]:
     """Every open edge of the mesh, as closed rings of vertex numbers."""
     if len(mesh.faces) == 0:
         return []
-    directed = np.asarray(mesh.edges)
-    _, inverse, counts = np.unique(np.sort(directed, axis=1), axis=0, return_inverse=True, return_counts=True)
-    open_edges = directed[counts[inverse.ravel()] == 1]
+    directed = np.asarray(mesh.edges, dtype=np.int64)
+    # One number per edge (low end * points + high end): sorting plain numbers
+    # is many times quicker than np.unique on rows, which matters on big scans.
+    low, high = directed.min(axis=1), directed.max(axis=1)
+    key = low * (int(directed.max()) + 1) + high
+    _, inverse, counts = np.unique(key, return_inverse=True, return_counts=True)
+    open_edges = directed[counts[inverse] == 1]
     if len(open_edges) == 0:
         return []
     # Follow the open edges in the direction the triangles wind.
@@ -614,10 +647,16 @@ def find_spikes(mesh: trimesh.Trimesh, heights: float) -> np.ndarray:
     for ring in boundary_loops(mesh):
         on_rim[ring] = True
     spikes = np.zeros(n, dtype=bool)
-    two_steps = (link @ link).tolil()
-    near = link.tolil()
-    for i in np.flatnonzero((out >= heights * foot) & (foot > 0) & ~on_rim):
-        further = np.setdiff1d(two_steps.rows[i], near.rows[i] + [i])
+    candidates = np.flatnonzero((out >= heights * foot) & (foot > 0) & ~on_rim)
+    if len(candidates) == 0:
+        return spikes
+    # Neighbours two steps out, worked out only for the few candidates: the
+    # whole mesh's two-step table took most of the time on a big scan.
+    two_steps = (link[candidates] @ link).tocsr()
+    for row, i in enumerate(candidates):
+        reach = two_steps.indices[two_steps.indptr[row]:two_steps.indptr[row + 1]]
+        close = link.indices[link.indptr[i]:link.indptr[i + 1]]
+        further = np.setdiff1d(reach, np.append(close, i))
         if len(further) == 0:
             continue
         calm = float(np.median(out[further]))
@@ -638,9 +677,16 @@ def remove_spikes(mesh: trimesh.Trimesh, heights: float, rounds: int = 3) -> tup
             break
         total += int(spikes.sum())
         v = np.asarray(result.vertices, dtype=np.float64).copy()
-        neighbours = result.vertex_neighbors
+        edges = np.asarray(result.edges_unique)
+        picked = np.flatnonzero(spikes)
+        touching = np.isin(edges, picked).any(axis=1)
+        pairs = np.vstack([edges[touching], edges[touching][:, ::-1]])
+        neighbours = {i: [] for i in picked.tolist()}
+        for a, b in pairs.tolist():
+            if a in neighbours:
+                neighbours[a].append(b)
         for _ in range(3):  # twice more so spikes that touch settle together
-            for i in np.flatnonzero(spikes):
+            for i in picked.tolist():
                 if neighbours[i]:
                     v[i] = v[neighbours[i]].mean(axis=0)
         result.vertices = v
@@ -903,15 +949,31 @@ def _fix_piece(piece: trimesh.Trimesh, bad: np.ndarray) -> trimesh.Trimesh:
     triangles and their neighbours, fill the gap) is tried. If both change
     the shape, the piece is left as it is: a few crossing triangles are far
     better than a lost shoulder."""
+    def local():
+        for rings in (2, 4, 6):  # a wider patch when the first one cannot be sewn up cleanly
+            report(note="Repairing crossing triangles")
+            fixed = _local_fix(piece, bad, rings)
+            if fixed is not None and _similar(piece, fixed, bad):
+                return fixed
+        return None
+
+    # A few crossings on a big scan: patch them locally first. MeshFix's
+    # whole-model clean took most of Cleanup's time on a million-triangle scan
+    # to repair a handful of triangles.
+    few = len(bad) <= max(200, 0.02 * len(piece.faces))
+    if few:
+        fixed = local()
+        if fixed is not None:
+            return fixed
     tin = _meshfix(piece)
     tin.clean(max_iters=10, inner_loops=3)
     whole = _from_meshfix(tin)
     if _similar(piece, whole, bad):
         return whole
-    for rings in (2, 4, 6):  # a wider patch when the first one cannot be sewn up cleanly
-        local = _local_fix(piece, bad, rings)
-        if local is not None and _similar(piece, local, bad):
-            return local
+    if not few:
+        fixed = local()
+        if fixed is not None:
+            return fixed
     return piece
 
 
@@ -993,8 +1055,10 @@ def cleanup(
     """The one-click cleanup. Returns the new mesh and a receipt."""
     # The self-crossing repair below finds its own faults, so the plan
     # does not need to look for them.
+    report(0.02, "Looking for problems")
     plan = plan_cleanup(mesh, crossing=None, preset=preset)
     done = []
+    report(0.1, "Tidying triangles")
 
     tidied = plan.duplicate_faces + plan.zero_area_faces
     mesh = tidy(mesh)
@@ -1008,6 +1072,7 @@ def cleanup(
     crossing_fixed = False
 
     if fill:
+        report(0.2, "Filling holes")
         holes = _hole_info(mesh)
         if close_open_edge:
             holes = [Hole(h.edges, h.perimeter_mm, h.across_mm, True, "") for h in holes]
@@ -1020,6 +1085,7 @@ def cleanup(
     # Reduce before the self-crossing repair: it is far quicker on fewer
     # triangles, and reducing can itself create crossings to repair.
     if reduce and plan.reduce_to:
+        report(0.4, "Reducing detail")
         count = len(mesh.faces)
         mesh = tidy(reduce_detail(mesh, plan.reduce_to))
         done.append(f"reduced detail from {count:,} to {len(mesh.faces):,} triangles")
@@ -1027,6 +1093,7 @@ def cleanup(
     if fix_crossing:
         from .intersections import TooComplex
 
+        report(0.55, "Repairing crossing triangles")
         try:
             mesh, crossing = fix_self_intersections(mesh)
         except TooComplex:
@@ -1047,6 +1114,7 @@ def cleanup(
     if fill and (np.unique(mesh.edges_sorted, axis=0, return_counts=True)[1] > 2).any():
         mesh = heal_small_faults(mesh)  # a big cap can pinch where it meets the outline
 
+    report(0.85, "Turning triangles outwards")
     before = mesh.copy()
     mesh = fix_normals(mesh)
     if not np.array_equal(before.faces, mesh.faces):
@@ -1103,13 +1171,16 @@ def make_solid(mesh: trimesh.Trimesh, detail_mm: float = 0.0) -> tuple[trimesh.T
 
     # Close every opening first, including a big open edge: otherwise there
     # is no inside to fill.
+    report(0.05, "Closing openings")
     closed = tidy(mesh)
     holes = [Hole(h.edges, h.perimeter_mm, h.across_mm, True, "") for h in _hole_info(closed)]
     closed = fill_holes(closed, holes)
 
     pad = 3
+    report(0.3, "Building the solid grid")
     surface, origin = _voxelize(closed, pitch, pad)
     grid = ndimage.binary_dilation(surface, iterations=1)
+    report(0.5, "Filling the inside")
     grid = ndimage.binary_fill_holes(grid)
     grid = ndimage.binary_erosion(grid, iterations=1)
     if grid.sum() < 1.2 * surface.sum():
@@ -1118,7 +1189,9 @@ def make_solid(mesh: trimesh.Trimesh, detail_mm: float = 0.0) -> tuple[trimesh.T
             "it is a single open surface. Try Give it thickness instead."
         )
 
+    report(0.7, "Making the new surface")
     solid = grid_to_mesh(grid, origin, pitch)
+    report(0.9, "Measuring the change")
     moved = describe_change(surface_change(closed, solid))
     return solid, f"Rebuilt as a closed solid with {pitch:.2g} mm detail ({len(solid.faces):,} triangles); {moved}"
 
@@ -1237,15 +1310,17 @@ def hollow(mesh: trimesh.Trimesh, wall_mm: float, drain_holes: bool, hole_mm: fl
     from .cut import CutError, _affine, _to_manifold, _to_mesh
 
     try:
-        solid = _to_manifold(mesh)
+        _to_manifold(mesh)  # refuses an open model
     except CutError:
         raise ValueError("The model must be closed before it can be hollowed. Run Clean up first.") from None
 
     span = float(mesh.extents.max())
     pitch = max(wall_mm / 4, span / 250)
     pad = 3
+    report(0.1, "Building the solid grid")
     surface, origin = _voxelize(mesh, pitch, pad)
     inside = ndimage.binary_fill_holes(ndimage.binary_dilation(surface, iterations=1))
+    report(0.3, "Measuring wall thickness")
     # Distance to the real surface, not to the voxel edge: voxel distances are off by
     # up to a cell, which left walls thinner than asked (down to nothing at thin tips).
     from scipy.spatial import cKDTree
@@ -1263,7 +1338,8 @@ def hollow(mesh: trimesh.Trimesh, wall_mm: float, drain_holes: bool, hole_mm: fl
         distance[tuple(near.T)] = tree.query(origin + (near + 0.5) * pitch, workers=-1)[0]
 
     margin = 0.35 * pitch  # marching cubes pulls the surface a little off the cell edge
-    for _ in range(5):
+    for attempt in range(5):
+        report(0.5 + 0.06 * attempt, "Carving the inside")
         cavity = inside & (distance >= wall_mm + margin)
         cavity = _drop_small_pockets(cavity, pitch, 100.0)
         if cavity.sum() < 27:
@@ -1281,6 +1357,7 @@ def hollow(mesh: trimesh.Trimesh, wall_mm: float, drain_holes: bool, hole_mm: fl
         process=False,
     )
 
+    report(0.85, "Adding drain holes" if drain_holes else "Finishing")
     spots = _drain_spots(cavity, origin, pitch, hole_mm) if drain_holes else []
     holes = 0
     bottom = float(mesh.bounds[0][2])
@@ -1393,9 +1470,25 @@ def _drain_spots(cavity: np.ndarray, origin: np.ndarray, pitch: float, hole_mm: 
         region = labels == pocket + 1
         floor = int(np.nonzero(region.any(axis=(0, 1)))[0][0])
         layer = region[:, :, floor:floor + 3].any(axis=2)
-        core = ndimage.binary_erosion(layer, iterations=reach)
-        xs, ys = np.nonzero(core if core.any() else layer)
-        picks = [np.argmin(xs), np.argmax(xs)] if rank == 0 else [int(len(xs) // 2)]
+        # Drill where the floor of the pocket is widest, well clear of its
+        # walls: the extreme ends of the floor sat right against the wall, so
+        # the hole broke into the side of the pocket instead of its middle.
+        depth = ndimage.distance_transform_edt(layer)
+        xs, ys = np.nonzero(layer)
+        inside = depth[xs, ys]
+        first = int(np.argmax(inside))
+        picks = [first]
+        if rank == 0:  # a second vent, far from the first but still well inside
+            gap = np.hypot(xs - xs[first], ys - ys[first])
+            needed = 3 * hole_mm / pitch
+            far = gap * (inside >= max(reach, 0.5 * inside[first]))
+            if far.max() >= needed:
+                picks.append(int(np.argmax(far)))
+            else:  # a small floor: two vents only fit at its two ends, kept clear of the wall
+                clear = np.flatnonzero(inside > reach)
+                if len(clear) == 0:
+                    clear = np.arange(len(xs))
+                picks = [int(clear[np.argmin(xs[clear])]), int(clear[np.argmax(xs[clear])])]
         for i in picks:
             spot = origin + (np.array([xs[i], ys[i], floor + 1]) + 0.5) * pitch
             if all(np.linalg.norm(spot[:2] - other[:2]) >= 3 * hole_mm for other in spots):

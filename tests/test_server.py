@@ -1,6 +1,6 @@
 import io
-import pytest
 
+import pytest
 import trimesh
 from fastapi.testclient import TestClient
 

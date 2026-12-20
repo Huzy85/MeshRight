@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from dataclasses import dataclass, field
@@ -10,6 +11,8 @@ import numpy as np
 import trimesh
 
 from .actions import REGISTRY, run_action
+
+log = logging.getLogger(__name__)
 
 # Marks a self-crossing result that has not been worked out yet.
 _UNKNOWN = object()
@@ -26,30 +29,55 @@ MAX_UNDO_STEPS = 20
 MAX_UNDO_BYTES = int(os.environ.get("MESHRIGHT_MAX_UNDO_MB", "1500")) * 1024 * 1024
 
 
-def mesh_bytes(mesh: trimesh.Trimesh) -> int:
-    """Memory held by a mesh's points, triangles and colours."""
+def _buffers(mesh: trimesh.Trimesh) -> list[tuple[int, int]]:
+    """(memory address, size) of each array a mesh holds: its points,
+    triangles and colours. Steps that share an array (a move keeps the
+    triangles, a colour step keeps both) are counted once by address."""
+    out = []
+
+    def add(arr) -> None:
+        arr = np.asarray(arr)
+        if arr.size:
+            out.append((arr.__array_interface__["data"][0], int(arr.nbytes)))
+
     try:
-        size = int(mesh.vertices.nbytes) + int(mesh.faces.nbytes)
+        add(mesh.vertices)
+        add(mesh.faces)
     except Exception:
-        return 0
+        return []
     try:
         # Asking a plain mesh for its colours would make some up, so look
         # only when the mesh says it has them.
         visual = mesh.visual
         kind = getattr(visual, "kind", None)
         if kind == "vertex":
-            size += int(visual.vertex_colors.nbytes)
+            add(visual.vertex_colors)
         elif kind == "face":
-            size += int(visual.face_colors.nbytes)
+            add(visual.face_colors)
         elif kind == "texture":
             if visual.uv is not None:
-                size += int(np.asarray(visual.uv).nbytes)
+                add(visual.uv)
             image = getattr(visual.material, "image", None) or getattr(visual.material, "baseColorTexture", None)
             if image is not None:
-                size += image.width * image.height * len(image.getbands())
+                out.append((id(image), image.width * image.height * len(image.getbands())))
     except Exception:  # noqa: BLE001 - an odd colour layout must not break undo
         pass
-    return size
+    return out
+
+
+def mesh_bytes(mesh: trimesh.Trimesh) -> int:
+    """Memory held by a mesh's points, triangles and colours."""
+    return sum(size for _, size in _buffers(mesh))
+
+
+def _share_unchanged(before: trimesh.Trimesh, after: trimesh.Trimesh) -> None:
+    """Point the new mesh at the old mesh's triangle and point arrays where
+    they did not change, so undo does not hold two copies. Meshes are never
+    changed in place, so sharing is safe."""
+    for name in ("faces", "vertices"):
+        old, new = getattr(before, name), getattr(after, name)
+        if old.shape == new.shape and old.dtype == new.dtype and np.array_equal(old, new):
+            after._data.data[name] = old  # the tracked array itself, not a copy
 
 
 @dataclass
@@ -97,7 +125,15 @@ class Document:
         return self.position < len(self.steps)
 
     def apply(self, action: str, params: dict | None = None) -> Step:
-        mesh, receipt = run_action(self.mesh, action, params)
+        from . import progress
+
+        before = self.mesh
+        mesh, receipt = run_action(before, action, params)
+        progress.check()  # cancelled while the last part ran: keep the model as it was
+        try:
+            _share_unchanged(before, mesh)
+        except Exception:  # noqa: BLE001 - sharing only saves memory
+            log.debug("could not share arrays between steps", exc_info=True)
         step = Step(action, dict(params or {}), receipt, mesh)
         del self.steps[self.position:]  # a new step replaces anything undone
         self.steps.append(step)
@@ -116,12 +152,13 @@ class Document:
 
     def undo_bytes(self) -> int:
         """Memory held by the kept steps, beyond the original."""
-        seen = {id(self.original)}
+        seen = {address for address, _ in _buffers(self.original)}
         total = 0
         for step in self.steps:
-            if id(step.mesh) not in seen:
-                seen.add(id(step.mesh))
-                total += mesh_bytes(step.mesh)
+            for address, size in _buffers(step.mesh):
+                if address not in seen:
+                    seen.add(address)
+                    total += size
         return total
 
     def undo(self) -> None:

@@ -298,8 +298,11 @@ def test_photo_repair_bad_base64_raises():
 
 def test_photo_repair_bad_correspondences_raises():
     """photo_repair with too few point pairs should raise ActionError."""
-    import base64, io
+    import base64
+    import io
+
     from PIL import Image as PilImage
+
     from meshright.actions import ActionError
 
     # Create a minimal valid PNG to pass the image check

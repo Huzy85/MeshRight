@@ -7,7 +7,6 @@ mesh, call :func:`analyze`, get back a report that a beginner can read.
 from __future__ import annotations
 
 import logging
-
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 

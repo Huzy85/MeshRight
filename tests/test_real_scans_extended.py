@@ -12,19 +12,20 @@ Parameter conventions (from actions.py):
 from __future__ import annotations
 
 import os
-import urllib.request
+import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import numpy as np
 import pytest
 import trimesh
 
-import sys
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from meshright.actions import ActionError, run_action
-import meshright.merge as _merge   # for PENDING store (multi-mesh tests)
+import meshright.merge as _merge  # for PENDING store (multi-mesh tests)
+from meshright.actions import run_action
+from tests import public_models
 
 # ---------------------------------------------------------------- helpers
 
@@ -58,14 +59,9 @@ NAS_MODELS = {
 
 
 def _nas(key: str) -> trimesh.Trimesh:
-    if not NAS_DIR.is_dir():
-        pytest.skip("MESHRIGHT_TEST_MODELS is not set or not a folder")
-    path = NAS_DIR / NAS_MODELS[key]
-    if not path.exists():
-        pytest.skip(f"NAS model missing: {path.name}")
-    m = trimesh.load(str(path), force="mesh")
-    assert len(m.faces) > 0
-    return m
+    # The private folder when MESHRIGHT_TEST_MODELS is set, otherwise a
+    # freely licensed stand-in (tests/public_models.py).
+    return public_models.load(key, NAS_MODELS[key])
 
 
 def _web(key: str) -> trimesh.Trimesh:
@@ -126,7 +122,7 @@ def test_smooth_scan_reduces_roughness_fan_shroud():
     noisy = _noisy(m, sigma=0.3)
     result, note = run_action(noisy, "smooth_scan", {"strength": "medium"})
     assert _roughness(result) < _roughness(noisy), \
-        f"smooth_scan did not reduce roughness"
+        "smooth_scan did not reduce roughness"
 
 
 def test_smooth_scan_heavy_smoother_than_light_fan_cover():

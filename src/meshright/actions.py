@@ -11,9 +11,9 @@ receipt. It never changes the mesh it was given, which is what makes undo safe.
 from __future__ import annotations
 
 import logging
-
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 import trimesh
@@ -155,9 +155,12 @@ def run_action(mesh: trimesh.Trimesh, name: str, params: dict | None = None) -> 
     from . import colour
 
     mesh = colour.real(mesh)  # a heat map is only a view: steps work on the real model
+    from .progress import Cancelled, report
+
+    report()  # a step cancelled before it started does not start
     try:
         result, receipt = act.run(mesh.copy(), **clean)
-    except (ActionError, MemoryError):
+    except (ActionError, MemoryError, Cancelled):
         raise
     except Exception as exc:  # geometry libraries fail in many ways on odd shapes
         log.warning("Action %s failed: %r", name, exc)
@@ -976,7 +979,6 @@ def deviation_map(mesh, reference):
     greens = np.array([0.2, 0.8, 0.3])
     yellows = np.array([1.0, 0.85, 0.1])
     reds = np.array([0.9, 0.1, 0.1])
-    t1 = np.clip(distances / 2.0, 0, 1)
     rgb = np.where(
         distances[:, None] < 0.5,
         greens + (yellows - greens) * (distances / 0.5)[:, None],
@@ -1091,7 +1093,8 @@ def curvature_map(mesh):
 def symmetry_repair_action(mesh, keep):
     if keep not in ("auto", "positive", "negative"):
         raise ActionError("'keep' must be 'auto', 'positive', or 'negative'.")
-    from .symmetry import SymmetryError, symmetry_repair as _sym_repair
+    from .symmetry import SymmetryError
+    from .symmetry import symmetry_repair as _sym_repair
     try:
         return _sym_repair(mesh, keep=keep)
     except SymmetryError as e:
@@ -1115,10 +1118,13 @@ def symmetry_repair_action(mesh, keep):
     ],
 )
 def photo_repair(mesh, photo_data, pts2d, pts3d, bg_threshold):
+    import base64
+    import io
+
+    from PIL import Image as PilImage
+
     from . import repair
     from .photo import extract_object_mask, fit_camera, project_vertices
-    from PIL import Image as PilImage
-    import io, base64
 
     try:
         img_bytes = base64.b64decode(photo_data)
@@ -1191,7 +1197,6 @@ def photo_repair(mesh, photo_data, pts2d, pts3d, bg_threshold):
     loops = repair.boundary_loops(mesh)
     if not loops:
         return mesh, "The model has no open holes, so there is nothing for the photo to guide."
-    eye = -np.linalg.inv(P[:, :3]) @ P[:, 3]  # where the camera stood
 
     def photo_shows_solid(ring) -> bool:
         ring = np.asarray(ring)
@@ -1311,7 +1316,7 @@ def analyse_mold_action(mesh, nozzle_mm, min_wall_mm):
     ],
 )
 def make_mold_action(mesh, wall_mm, clearance_mm, smooth_fine_details, include_clamps, nozzle_mm):
-    from .mold import analyse, build, MoldError
+    from .mold import MoldError, analyse, build
 
     try:
         a = analyse(mesh, nozzle_mm=float(nozzle_mm))

@@ -32,7 +32,7 @@ def _open_half(mesh: trimesh.Trimesh, normal: np.ndarray, offset: float, tol: fl
 
     If the mesh is not watertight, falls back to face-centroid splitting.
     """
-    from .cut import _to_manifold, _to_mesh, CutError
+    from .cut import CutError, _to_manifold, _to_mesh
     n = normal / np.linalg.norm(normal)
     # Try clean manifold cut first
     try:

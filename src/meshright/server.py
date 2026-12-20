@@ -21,10 +21,9 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__
+from . import __version__, progress, settings
 from .actions import REGISTRY, ActionError, run_action
 from .analysis import SUPPORTED_EXTENSIONS, MeshLoadError, analyze, load_mesh
-from . import settings
 from .document import Document
 
 WEB_DIR = Path(__file__).parent / "web"
@@ -421,18 +420,56 @@ async def do_action(doc_id: str, payload: dict = Body(...)) -> dict:
     if not isinstance(name, str) or not isinstance(params, dict):
         raise HTTPException(status_code=400, detail="Send an action name and its params.")
 
+    act = REGISTRY.get(name)
+    job = progress.Job(name, act.title if act else name)
+
     def work():
         with doc.lock:
-            doc.apply(name, params)
+            with _lock:
+                _jobs[doc_id] = job
+            try:
+                with progress.running(job):
+                    doc.apply(name, params)
+            finally:
+                with _lock:
+                    if _jobs.get(doc_id) is job:
+                        del _jobs[doc_id]
         return _state(doc_id, doc)
 
     try:
         state = await run_in_threadpool(work)
     except ActionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except progress.Cancelled:
+        raise HTTPException(status_code=409, detail="Cancelled. Your model is unchanged.") from None
     _get(doc_id)  # closed while it ran: say so instead of a state for nothing
     _autosave(doc_id, doc)
     return state
+
+
+# doc id -> the step running on it now, for the progress bar and Cancel.
+_jobs: dict[str, progress.Job] = {}
+
+
+@app.get("/api/doc/{doc_id}/progress")
+def job_progress(doc_id: str) -> dict:
+    """What is running on this model: its name, seconds so far, how far
+    along when the step can tell, and whether a cancel is under way."""
+    with _lock:
+        job = _jobs.get(doc_id)
+    return job.to_dict() if job is not None else {"busy": False}
+
+
+@app.post("/api/doc/{doc_id}/cancel")
+def cancel_job(doc_id: str) -> dict:
+    """Ask the running step to stop. Its result is thrown away; the model
+    stays as it was. A step stops at its next checkpoint."""
+    with _lock:
+        job = _jobs.get(doc_id)
+    if job is None:
+        return {"cancelled": False, "message": "Nothing is running."}
+    job.cancel.set()
+    return {"cancelled": True, "message": "Stopping. Your model stays as it was."}
 
 
 # ---------------------------------------------------------------- autosave

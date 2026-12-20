@@ -13,15 +13,15 @@ Models and their defects:
 """
 from __future__ import annotations
 
-import urllib.request
+import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import numpy as np
 import pytest
 import trimesh
 
-import sys
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from meshright.actions import ActionError, run_action

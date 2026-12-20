@@ -8,9 +8,10 @@ Designed for silicone and rigid resin casting from FDM-printed molds.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
 import numpy as np
 import trimesh
-from dataclasses import dataclass, field
 
 
 class MoldError(Exception):

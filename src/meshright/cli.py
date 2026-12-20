@@ -135,9 +135,9 @@ def _open_browser(url: str) -> None:
 
 
 def _serve(args: argparse.Namespace) -> int:
-    import uvicorn
-
     import socket
+
+    import uvicorn
 
     url = f"http://{'127.0.0.1' if args.host in ('0.0.0.0', '::') else args.host}:{args.port}"
     if args.host not in ("127.0.0.1", "localhost", "::1"):

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Huzy85/meshright",
+  "title": "MeshRight",
+  "description": "Check and fix 3D scans and models for printing: score, clean up, make solid, hollow, export.",
+  "repository": {
+    "url": "https://github.com/Huzy85/MeshRight",
+    "source": "github"
+  },
+  "version": "0.6.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "meshright",
+      "version": "0.6.0",
+      "runtimeHint": "uvx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" }
+      ]
+    }
+  ]
+}

@@ -13,8 +13,9 @@ from __future__ import annotations
 import base64
 import io
 import os
-import urllib.request
+import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -22,12 +23,13 @@ import pytest
 import trimesh
 from PIL import Image as PilImage
 
-import sys
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from meshright.actions import ActionError, run_action
 from meshright.analysis import analyze
-from meshright.mold import analyse as mold_analyse, build as mold_build
+from meshright.mold import analyse as mold_analyse
+from meshright.mold import build as mold_build
+from tests import public_models
 
 # ---------------------------------------------------------------- helpers
 
@@ -58,14 +60,9 @@ NAS_MODELS = {
 
 
 def _nas(key: str) -> trimesh.Trimesh:
-    if not NAS_DIR.is_dir():
-        pytest.skip("MESHRIGHT_TEST_MODELS is not set or not a folder")
-    path = NAS_DIR / NAS_MODELS[key]
-    if not path.exists():
-        pytest.skip(f"NAS model missing: {path.name}")
-    m = trimesh.load(str(path), force="mesh")
-    assert len(m.faces) > 0
-    return m
+    # The private folder when MESHRIGHT_TEST_MODELS is set, otherwise a
+    # freely licensed stand-in (tests/public_models.py).
+    return public_models.load(key, NAS_MODELS[key])
 
 
 def _web(key: str) -> trimesh.Trimesh:

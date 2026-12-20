@@ -44,7 +44,7 @@ class Printer:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Printer":
+    def from_dict(cls, data: dict) -> Printer:
         known = {f.name for f in fields(cls)}
         clean = {k: v for k, v in (data or {}).items() if k in known}
         printer = cls(**clean)

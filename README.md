@@ -13,6 +13,8 @@ and downloaded models and want one simple tool instead of several. It runs on
 Windows, macOS and Linux, and opens in your web browser, but everything
 happens on your own computer.
 
+<!-- mcp-name: io.github.Huzy85/meshright -->
+
 ![A scan of a figure on a table goes from a score of 59 to Ready to print, one button at a time, in MeshRight](docs/demo.gif)
 
 > **Status: early alpha.** Everything below works; expect rough edges.
@@ -428,6 +430,11 @@ New here? The issues marked
 [good first issue](https://github.com/Huzy85/MeshRight/labels/good%20first%20issue)
 are small, self-contained jobs with a clear "done", each pointing to the file
 to change.
+
+## Name
+
+MeshRight is not connected to Meshwright or meshwright.io, which are separate
+projects with a similar name.
 
 ## Licence
 

@@ -31,7 +31,7 @@ class Options:
     preset: str = "balanced"  # repair preset for Clean up: quick, balanced or detail
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Options":
+    def from_dict(cls, data: dict) -> Options:
         if not isinstance(data, dict):
             raise ValueError("Batch options must be a set of named choices.")
         options = cls(**{k: v for k, v in (data or {}).items() if k in cls.__dataclass_fields__})

@@ -39,12 +39,14 @@ def test_undo_history_is_capped_by_memory_not_only_by_count(monkeypatch):
     monkeypatch.setattr(document, "MAX_UNDO_BYTES", one_step * 3)
     for _ in range(10):
         doc.apply("move", {"x": 1})
-    # Three meshes' worth fit; the rest were forgotten, the newest kept.
-    assert len(doc.steps) == 3 and doc.dropped == 7
+    # Moves share their unchanged triangles, so a step costs less than a whole
+    # mesh; still the memory cap forgets the oldest steps and keeps the newest.
+    kept = len(doc.steps)
+    assert 3 <= kept < 10 and doc.dropped == 10 - kept
     assert doc.undo_bytes() <= one_step * 3
     while doc.can_undo:
         doc.undo()
-    assert doc.mesh.bounds[0][0] == pytest.approx(box().bounds[0][0] + 7)
+    assert doc.mesh.bounds[0][0] == pytest.approx(box().bounds[0][0] + 10 - kept)
 
 
 def test_the_newest_step_is_always_kept_however_big(monkeypatch):
@@ -61,7 +63,10 @@ def test_shared_meshes_count_once():
     doc = Document("box", box())
     doc.apply("move", {"x": 1})
     doc.revert()  # the revert step holds the original, which is not counted
-    assert doc.undo_bytes() == document.mesh_bytes(doc.steps[0].mesh)
+    # The move only changed the corners: its triangles are the original's and
+    # are not counted again.
+    step = doc.steps[0].mesh
+    assert doc.undo_bytes() == step.vertices.nbytes
 
 
 # ------------------------------------------------------------------- autosave
@@ -231,7 +236,6 @@ def test_alignment_pins_really_are_added():
     """The pin union used manifold3d's | operator, which does not exist, so
     every mold shipped without pins and said nothing. Pins add material to
     the top half, so its volume must grow when they go in."""
-    import numpy as np
 
     mesh = trimesh.creation.icosphere(subdivisions=2, radius=15)
     a = mold.analyse(mesh)

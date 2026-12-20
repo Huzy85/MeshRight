@@ -23,9 +23,28 @@ git clone https://github.com/Huzy85/MeshRight.git
 cd MeshRight
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
+pip install -e ".[dev]" -c constraints.txt
 pytest
 ```
+
+`constraints.txt` holds the library versions the tests last passed with, so
+your setup matches GitHub's. Leave `-c constraints.txt` off to try the newest
+versions instead; GitHub does that every Monday.
+
+Before sending a change, run the style check (GitHub runs the same one):
+
+```bash
+pip install "ruff==0.16.10"
+ruff check src tests          # ruff check --fix src tests fixes most of it
+```
+
+### Tests on real models
+
+Some tests run on real 3D printing files. Point `MESHRIGHT_TEST_MODELS` at a
+folder of your own models to use them. Without it, those tests use small
+public stand-ins from the trimesh project (MIT licence), downloaded once into
+`tools/library-cache/`; `tests/public_models.py` lists which file stands in
+for which. With no internet connection they skip.
 
 The browser tests in `tests/test_ui_browser.py` open the app in a real browser.
 They skip themselves unless Playwright is installed:
@@ -38,8 +57,9 @@ pytest tests/test_ui_browser.py
 
 `tools/check.sh` runs the tests in small batches and stops at the first batch
 that fails. `tools/check.sh --all` adds the slow tests (they download real
-models) and the browser tests. GitHub runs the normal tests and the browser
-tests on every push, and again every Monday to catch a change in a library
+models) and the browser tests. GitHub runs the style check, the normal tests
+on Windows, macOS and Linux, and the browser tests on every push, and again
+every Monday with the newest library versions to catch a change in a library
 MeshRight depends on.
 
 Run the app with `meshright` and open http://127.0.0.1:8765.
@@ -47,7 +67,7 @@ Run the app with `meshright` and open http://127.0.0.1:8765.
 To build the one-file app for your own computer:
 
 ```bash
-pip install ".[e57,las,mcp]" pyinstaller
+pip install ".[e57,las,mcp]" pyinstaller -c constraints.txt
 packaging/build.sh          # the app appears in dist/
 ```
 
@@ -162,6 +182,10 @@ with them and the changelog notes, and uploads the package to PyPI.
 - **Never commit secrets or personal data.** No API keys, tokens, passwords,
   email addresses or personal file paths in code, tests, issues or commits.
   Keep local settings in a `.env` file; it is ignored by git.
+- **Long steps report progress.** A step that can take more than a few
+  seconds on a big scan calls `progress.report(fraction, "what it is doing")`
+  between its stages. That moves the progress bar and is where Cancel takes
+  effect, so put one before each slow library call.
 - **Every change is an action.** New tools go in `actions.py` with a clear
   title, description and checked inputs, and return a plain-English receipt.
   The buttons, batch mode, the command line, Ask AI and the MCP server all

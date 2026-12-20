@@ -347,3 +347,29 @@ def test_purpose_cards_open_their_tools(page, tmp_path):
     page.wait_for_selector("#tool-dialog[open]")
     assert page.inner_text("#tool-title") == "Scan to print"
     assert page.locator("#tool-fields [role=radio][aria-checked=true]").inner_text() == "Standard"
+
+
+def test_side_menu_folds_sections_and_the_whole_panel(page, tmp_path):
+    import trimesh
+
+    open_advanced(page, trimesh.creation.box(extents=(40, 20, 10)), tmp_path, "box.stl")
+    # The dock sits on the left of the model.
+    assert page.locator("#panel").bounding_box()["x"] < page.locator("#viewer").bounding_box()["x"]
+    # A section folds shut and opens again.
+    page.click("#sec-size .sec-toggle")
+    assert page.is_hidden("#size-x")
+    assert page.get_attribute("#sec-size .sec-toggle", "aria-expanded") == "false"
+    page.click("#sec-size .sec-toggle")
+    assert page.is_visible("#size-x")
+    # The whole panel folds to a strip and comes back.
+    page.click("#panel-close")
+    assert page.is_hidden("#panel")
+    page.click("#panel-strip")
+    assert page.is_visible("#panel")
+    # The slider resizes; the bar at the foot undoes it.
+    assert page.input_value("#size-x") == "40"
+    page.locator(".size-slide[data-axis=x]").fill("1")
+    page.wait_for_function("document.querySelector('#size-x').value === '80'", timeout=30000)
+    page.wait_for_function("!document.querySelector('#foot-undo').disabled")
+    page.click("#foot-undo")
+    page.wait_for_function("document.querySelector('#size-x').value === '40'", timeout=30000)

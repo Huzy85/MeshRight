@@ -8,9 +8,10 @@ PIL for image I/O.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 import trimesh
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from PIL import Image as PilImage
@@ -121,7 +122,7 @@ def project_vertices(vertices: np.ndarray, P: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------- silhouette
 
 
-def extract_object_mask(image: "PilImage.Image", threshold: int = 30) -> np.ndarray:
+def extract_object_mask(image: PilImage.Image, threshold: int = 30) -> np.ndarray:
     """Return a boolean mask (H, W) where True = object (non-background).
 
     Simple approach: assumes the background is near the image border.
@@ -159,7 +160,7 @@ def silhouette_hull_2d(projected_pts: np.ndarray) -> np.ndarray:
 
 def point_in_hull(pts: np.ndarray, hull_verts: np.ndarray) -> np.ndarray:
     """Return bool array: which of pts (N,2) are inside the convex hull_verts (M,2)."""
-    from scipy.spatial import ConvexHull, Delaunay
+    from scipy.spatial import Delaunay
     try:
         tri = Delaunay(hull_verts)
         return tri.find_simplex(pts) >= 0

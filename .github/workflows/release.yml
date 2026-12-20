@@ -43,7 +43,7 @@ jobs:
       - name: Install
         # The app includes the E57, LAS/LAZ and AI-app (MCP) extras. USD is
         # left out: it would more than double the download.
-        run: pip install ".[dev,e57,las,mcp]" pyinstaller
+        run: pip install ".[dev,e57,las,mcp]" pyinstaller -c constraints.txt
       - name: Test
         run: pytest -q
       - name: Build

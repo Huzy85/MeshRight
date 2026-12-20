@@ -38,6 +38,7 @@ function openDrawer(sectionId, { openDetails = false } = {}) {
   if (sectionId) {
     const el = $(sectionId);
     if (el) {
+      if (el.classList.contains('folded')) setFolded(el, false);
       if (openDetails && el.tagName === 'DETAILS') el.open = true;
       requestAnimationFrame(() => {
         // Scroll the panel itself, never the page: scrollIntoView would also shove the whole document up.
@@ -64,7 +65,40 @@ function togglePanel() {
   }
 }
 
-$('panel-close').addEventListener('click', closeDrawer);
+$('panel-close').addEventListener('click', () => (isSimple() ? closeDrawer() : document.body.classList.add('panel-hidden')));
+$('panel-strip').addEventListener('click', () => openDrawer());
+
+// Sections fold away like rows in a settings column. Which ones are folded is remembered.
+const FOLD_KEY = 'meshright.folded';
+const folded = new Set(app.readStore(FOLD_KEY, []));
+function setFolded(section, fold) {
+  section.classList.toggle('folded', fold);
+  section.querySelector('.sec-toggle')?.setAttribute('aria-expanded', String(!fold));
+  if (fold) folded.add(section.id); else folded.delete(section.id);
+  app.writeStore(FOLD_KEY, [...folded]);
+}
+for (const section of document.querySelectorAll('#panel-report section[id]')) {
+  const h2 = section.querySelector(':scope > h2');
+  if (!h2) continue;
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'sec-toggle';
+  toggle.setAttribute('aria-controls', section.id);
+  toggle.innerHTML = '<span></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg>';
+  toggle.firstChild.textContent = h2.textContent;
+  h2.replaceChildren(toggle);
+  toggle.addEventListener('click', () => setFolded(section, !section.classList.contains('folded')));
+  setFolded(section, folded.has(section.id));
+}
+
+// The bar at the foot of the panel: undo, redo and the main fix button.
+$('foot-fix').addEventListener('click', () => { if (app.docId && !app.busy) app.openCleanup(); });
+for (const [foot, main] of [['foot-undo', 'undo'], ['foot-redo', 'redo']]) {
+  $(foot).addEventListener('click', () => $(main).click());
+  const copy = () => { $(foot).disabled = $(main).disabled; };
+  new MutationObserver(copy).observe($(main), { attributes: true, attributeFilter: ['disabled'] });
+  copy();
+}
 
 // Clicking the model while the drawer is open puts it away.
 $('viewer').addEventListener('pointerdown', () => {
@@ -85,7 +119,8 @@ $('viewer').addEventListener('pointerdown', () => {
   });
   window.addEventListener('pointermove', (e) => {
     if (!dragging) return;
-    const w = Math.round(Math.min(Math.max(window.innerWidth - e.clientX, 280), Math.min(720, window.innerWidth * 0.6)));
+    // The dock sits on the left, so its width is how far the pointer is from the left of the window.
+    const w = Math.round(Math.min(Math.max(e.clientX, 280), Math.min(720, window.innerWidth * 0.6)));
     document.documentElement.style.setProperty('--panel-w', `${w}px`);
     app.writeStore(PANEL_W_KEY, w);
     window.dispatchEvent(new Event('resize'));

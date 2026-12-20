@@ -1,11 +1,9 @@
 """Tests for mold analysis and generation (mold.py and make_mold / analyse_mold actions)."""
 import numpy as np
-import pytest
 import trimesh
 
-from meshright.actions import REGISTRY, ActionError, run_action
-from meshright.mold import MoldAnalysis, MoldError, analyse, build, make_clamp
-
+from meshright.actions import run_action
+from meshright.mold import analyse, build, make_clamp
 
 # ---------------------------------------------------------------- analysis
 

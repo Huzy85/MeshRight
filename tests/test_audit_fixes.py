@@ -23,7 +23,7 @@ def box(size=20):
 
 def test_undo_past_the_cap_stops_at_the_oldest_kept_step():
     doc = Document("box", box())
-    for i in range(MAX_UNDO_STEPS + 5):
+    for _ in range(MAX_UNDO_STEPS + 5):
         doc.apply("move", {"x": 1})
     while doc.can_undo:
         doc.undo()

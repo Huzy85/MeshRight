@@ -1,5 +1,17 @@
 # Changes
 
+## 0.6.0
+
+- **New look.** Dark graphite with an amber accent. Light mode follows your system setting. Same buttons in the same places. Every text colour passes the 4.5:1 contrast check, and every control shows an amber focus ring.
+- **Side menu.** In Advanced mode the tools sit in a panel on the left, like a parts list. Each section folds away with one click and stays folded next time. The whole panel folds to a thin Tools strip (or press T). Width, Depth and Height each have a slider next to the box, and a bar at the bottom of the panel holds Undo, Redo and Make it printable.
+- **Amber logo.** The cube logo and app icon match the new colours.
+- **Progress and Cancel.** Long steps show what they are doing, a bar and the time taken, with a Cancel button. Cancel leaves your model unchanged.
+- **Faster.** Clean up on a 330,000-triangle scan went from 38 s to 13 s, and on a rough triangle soup from minutes to seconds. Remove spikes went from 11 s to under 2 s. Saving a project is about twice as fast.
+- **Undo uses less memory.** A step that only moves the model shares its triangles with the step before, so more steps fit.
+- **Hollow for resin puts drain holes in better places.** Each hole goes at the widest point of a pocket floor, clear of the walls, with a second vent where the floor has room.
+- Contributors without the author's own scans can run the real-scan tests: free public models stand in, sized to match.
+- Tests and releases install pinned, tested versions (constraints.txt). Ruff lint runs in CI.
+
 ## 0.5.0
 
 - **Fill holes can stop at a width.** Set "Only holes up to" in mm and Fill holes closes the small ones and leaves wider openings alone. The receipt says how many it left.

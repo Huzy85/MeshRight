@@ -105,7 +105,7 @@ function makeBedGrid(box, span) {
   let cells = Math.max(10, Math.ceil((reach * 2.4) / cell));
   while (cells > 400) { cell *= 10; cells = Math.max(10, Math.ceil((reach * 2.4) / cell)); }
   const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-  const g = new THREE.GridHelper(cells * cell, cells, dark ? 0x5a5a5e : 0x9a9aa2, dark ? 0x323236 : 0xd2d2d7);
+  const g = new THREE.GridHelper(cells * cell, cells, dark ? 0x4a5361 : 0x9aa1ab, dark ? 0x262c35 : 0xd3d7dc);
   g.material.transparent = true;
   g.material.opacity = 0.6;
   return g;
@@ -641,7 +641,11 @@ async function request(url, options = {}) {
     throw new Error('Could not reach MeshRight. Is it still running?');
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(errorText(data, res.status));
+  if (!res.ok) {
+    const err = new Error(errorText(data, res.status));
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 
@@ -757,6 +761,47 @@ function exitModes({ keepBrush = false } = {}) {
   $('tip').hidden = true;
 }
 
+// While a step runs, ask the server every half second how far it has got,
+// and offer Cancel. Only shown once a step has run for over a second, so
+// quick steps do not flash it.
+let progressTimer = null;
+function startProgress(forDoc) {
+  stopProgress();
+  const started = performance.now();
+  const box = $('progress');
+  $('progress-cancel').disabled = false;
+  $('progress-cancel').textContent = 'Cancel';
+  const tick = async () => {
+    const seconds = (performance.now() - started) / 1000;
+    if (seconds > 1) box.hidden = false;
+    $('progress-time').textContent = `${Math.floor(seconds)} s`;
+    try {
+      const job = await request(`api/doc/${forDoc}/progress`);
+      if (!progressTimer) return;
+      if (job.busy) {
+        $('progress-text').textContent = job.cancelling ? 'Stopping…' : (job.note || job.title || 'Working…');
+        const bar = $('progress-bar');
+        bar.classList.toggle('unknown', job.fraction == null);
+        bar.style.width = job.fraction == null ? '' : `${Math.max(4, job.fraction * 100)}%`;
+      }
+    } catch (_) { /* the bar is a nicety: the step itself reports errors */ }
+  };
+  progressTimer = setInterval(tick, 500);
+  tick();
+}
+function stopProgress() {
+  clearInterval(progressTimer);
+  progressTimer = null;
+  $('progress').hidden = true;
+  $('progress-bar').style.width = '';
+}
+$('progress-cancel').addEventListener('click', async () => {
+  if (!docId) return;
+  $('progress-cancel').disabled = true;
+  $('progress-cancel').textContent = 'Stopping…';
+  try { await request(`api/doc/${docId}/cancel`, { method: 'POST' }); } catch (_) { /* finishes anyway */ }
+});
+
 async function change(path, body, receipt, busyText) {
   if (!docId || busy) return;
   const forDoc = docId;
@@ -766,6 +811,7 @@ async function change(path, body, receipt, busyText) {
   hideCompare();
   setBusy(true);
   if (busyText) showStatus(busyText, 'busy');
+  if (path === 'action') startProgress(forDoc);
   try {
     const state = await request(`api/doc/${docId}/${path}`, {
       method: 'POST',
@@ -778,9 +824,11 @@ async function change(path, body, receipt, busyText) {
     if (text) showStatus(text);
     return true;
   } catch (err) {
-    showStatus(err.message, 'error');
+    // A cancel is what the user asked for, so it is news, not an error.
+    showStatus(err.message, err.status === 409 ? 'info' : 'error');
     return false;
   } finally {
+    if (path === 'action') stopProgress();
     setBusy(false);
   }
 }
@@ -3403,7 +3451,7 @@ for (const button of document.querySelectorAll('[data-turn]')) {
 }
 
 $('size-form').addEventListener('submit', (e) => e.preventDefault());
-for (const input of document.querySelectorAll('#size-form input')) {
+for (const input of document.querySelectorAll('#size-form input[type=number]')) {
   input.addEventListener('change', () => {
     const value = Number(input.value);
     if (!(value > 0)) {
@@ -3411,6 +3459,25 @@ for (const input of document.querySelectorAll('#size-form input')) {
       return;
     }
     runAction('resize', { axis: input.dataset.axis, size_mm: value });
+  });
+}
+
+// Each size slider works in steps of doubling: the middle is the size now, the ends a
+// quarter and four times. The box shows the new size while dragging; letting go applies it.
+for (const slide of document.querySelectorAll('.size-slide')) {
+  const input = $(`size-${slide.dataset.axis}`);
+  let start = null;
+  slide.addEventListener('input', () => {
+    if (start === null) start = Number(input.value);
+    if (start > 0) input.value = Number((start * 2 ** Number(slide.value)).toFixed(2));
+  });
+  slide.addEventListener('change', () => {
+    const size = Number(input.value);
+    const changed = start > 0 && Math.abs(size - start) > 1e-9;
+    start = null;
+    slide.value = '0';
+    if (changed && docId && !busy) runAction('resize', { axis: slide.dataset.axis, size_mm: size });
+    else if (lastState) input.value = Number(lastState.stats.size_mm['xyz'.indexOf(slide.dataset.axis)].toFixed(2));
   });
 }
 
