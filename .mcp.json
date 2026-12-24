@@ -2,7 +2,7 @@
   "mcpServers": {
     "meshright": {
       "command": "uvx",
-      "args": ["--from", "meshright[mcp]==0.6.0", "meshright", "mcp"]
+      "args": ["--from", "meshright[mcp]==0.7.0", "meshright", "mcp"]
     }
   }
 }

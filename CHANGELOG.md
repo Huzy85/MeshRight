@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.7.0
 
 - **Make it printable does the whole job.** One press takes off the scan table, deletes stray bits, closes the holes, repairs the surface and puts the model on the bed. If the model is still broken it is rebuilt as one solid. One Undo brings everything back. The plan with its ticks and presets is still there, as Clean up in Advanced mode.
 - **Holes close with a smooth patch.** The patch carries on the curve of the surface around it, and nothing outside the hole moves. An end that was cut straight gets a flat lid.

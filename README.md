@@ -15,7 +15,7 @@ happens on your own computer.
 
 <!-- mcp-name: io.github.Huzy85/meshright -->
 
-![A scan of a figure on a table goes from a score of 59 to Ready to print, one button at a time, in MeshRight](docs/demo.gif)
+![A figure still standing on part of the scan table goes from a score of 59 to Ready to print with one press of Make it printable, after MeshRight asks if the flat part is the table](docs/demo.gif)
 
 > **Status: early alpha.** Everything below works; expect rough edges.
 > Please report problems with an example file.
@@ -185,7 +185,9 @@ opens a short dialog with plain settings. They are also available through
 
 **Take it into CAD**
 
-![A rough scan of a chain sprocket with a hub and keyway is prepared for CAD, gets a CAD score of 100 out of 100, and is rebuilt as a clean part of 3,176 triangles](docs/cad.gif)
+![A rough model of a chain sprocket is saved as a STEP file from the Export menu. MeshRight redraws it, points out one area that does not match and asks before saving](docs/cad.gif)
+
+*The waiting is cut out of this clip. This part takes about half a minute.*
 
 A scan is a skin of triangles. A CAD program wants solids with flat faces and
 true circles. For a simple mechanical part, choose **Export, STEP**. MeshRight
