@@ -12,6 +12,8 @@ import numpy as np
 import trimesh
 from scipy.spatial import cKDTree
 
+from .words import plain
+
 BRUSHES = ("smooth", "flatten", "push_out", "push_in")
 STRENGTHS = {"light": 0.35, "medium": 0.65, "strong": 1.0}
 SMOOTH_PASSES = {"light": 4, "medium": 10, "strong": 25}
@@ -76,4 +78,4 @@ def brush(mesh: trimesh.Trimesh, stroke: np.ndarray, radius: float, kind: str, s
 
     result = trimesh.Trimesh(vertices, mesh.faces.copy(), process=False)
     moved = float(np.linalg.norm(vertices[moving] - before, axis=1).max())
-    return result, f"{verb} an area {2 * radius:.3g} mm wide (moved the surface up to {moved:.2g} mm)"
+    return result, f"{verb} an area {plain(2 * radius, 3)} mm wide (moved the surface up to {plain(moved, 2)} mm)"

@@ -127,3 +127,43 @@ def test_verdict_says_nearly_ready_when_it_needs_standing_up():
     report = analyze(box)
     assert report.score >= 90
     assert report.verdict == "Nearly ready to print"
+
+
+def _codes(mesh):
+    return {i.code: i for i in analyze(mesh).issues}
+
+
+def test_a_scan_table_is_reported_and_removing_it_leaves_the_object():
+    from meshright import samples
+    from meshright.actions import run_action
+
+    mesh = samples.scan_on_table()
+    issues = _codes(mesh)
+    assert issues["scan_table"].fixes[0]["action"] == "remove_base"
+    assert all(f["action"] != "thicken" for f in issues["holes"].fixes)
+    fix = issues["scan_table"].fixes[0]
+    kept, _ = run_action(mesh, fix["action"], fix["params"])
+    assert max(kept.extents[:2]) < 40 and kept.extents[2] > 95
+    assert "scan_table" not in _codes(kept)
+
+
+def test_ordinary_models_are_not_mistaken_for_a_scan_table():
+    from meshright import samples
+
+    # A closed figure on a wide plinth: the plinth is part of the model.
+    plinth = trimesh.creation.cylinder(radius=40, height=5)
+    figure = trimesh.creation.cylinder(radius=10, height=60)
+    figure.apply_translation((0, 0, 30))
+    closed = trimesh.boolean.union([plinth, figure], engine="manifold")
+    assert "scan_table" not in _codes(closed)
+    # The same with its underside missing: its base walls are as wide as the rim.
+    under = closed.triangles_center[:, 2] < closed.bounds[0][2] + 1e-6
+    open_bottom = trimesh.Trimesh(closed.vertices, closed.faces[~under], process=False)
+    assert "holes" in _codes(open_bottom)
+    assert "scan_table" not in _codes(open_bottom)
+    # An open box, a face relief and a holed scan.
+    box = trimesh.creation.box((40, 30, 20)).subdivide().subdivide().subdivide()
+    lidless = trimesh.Trimesh(box.vertices, box.faces[box.triangles_center[:, 2] < 9.99], process=False)
+    assert "scan_table" not in _codes(lidless)
+    for make in (samples.face_relief, samples.broken_scan):
+        assert "scan_table" not in _codes(make())

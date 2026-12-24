@@ -69,10 +69,21 @@ const backMaterial = new THREE.MeshStandardMaterial({
 function resize() {
   const { clientWidth: w, clientHeight: h } = viewerEl;
   renderer.setSize(w, h, false);
-  camera.aspect = w / Math.max(h, 1);
-  camera.updateProjectionMatrix();
+  // The guided card covers the bottom of the view, and on a phone the tip sits
+  // above it: centre the model in the space that is left.
+  const cover = (el) => (el && el.offsetHeight ? Math.max(0, h - el.offsetTop) : 0);
+  const cardCover = cover(guideCard);
+  viewerEl.style.setProperty('--card-inset', `${cardCover}px`);
+  const tipCover = window.innerWidth <= 760 ? cover(tipBox) : 0;
+  const inset = Math.min(Math.max(cardCover, tipCover), h * 0.5);
+  const free = Math.max(h - inset, 1);
+  camera.aspect = w / free;
+  camera.setViewOffset(Math.max(w, 1), free, 0, 0, Math.max(w, 1), Math.max(h, 1));  // also updates the projection
 }
-new ResizeObserver(resize).observe(viewerEl);
+const guideCard = document.getElementById('card');
+const tipBox = document.getElementById('tip');
+const viewSizer = new ResizeObserver(resize);
+for (const el of [viewerEl, guideCard, tipBox]) viewSizer.observe(el);
 resize();
 
 renderer.setAnimationLoop(() => {
@@ -162,12 +173,15 @@ function showModel(model, { keepView = false } = {}) {
 function resetView() {
   if (!homeView) return;
   controls.target.copy(homeView.target);
-  camera.position.copy(homeView.position);
+  // A tall, narrow view (a phone) needs the camera further back to fit the width.
+  const back = 1 / Math.min(1, camera.aspect);
+  camera.position.copy(homeView.position).sub(homeView.target).multiplyScalar(back).add(homeView.target);
   controls.update();
 }
 
 function addProblemLines(highlights) {
   if (!content) return;
+  if (problemLines) content.remove(problemLines);
   problemLines = new THREE.Group();
   const layers = [
     [highlights.open_edges, 0xef4444],
@@ -194,6 +208,15 @@ function addProblemLines(highlights) {
 const cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
 let cutRange = [0, 1];
 
+// On a sound model the inside only shows as a thin red fringe along sharp
+// edges, which looks like damage. The red is kept for models with a fault and
+// for the cut view.
+let sound = false;
+function tintInside() {
+  const plain = sound && !$('toggle-cut').checked;
+  backMaterial.color.set(plain ? frontMaterial.color : 0xb85c5c);
+}
+
 function applyCut() {
   const on = $('toggle-cut').checked && content;
   $('cut-height').hidden = !on;
@@ -203,6 +226,7 @@ function applyCut() {
   roughMaterial.clippingPlanes = planes;
   changeMaterial.clippingPlanes = planes;
   colourMaterial.clippingPlanes = planes;
+  tintInside();
   if (on) {
     const share = Number($('cut-height').value) / 1000;
     cutPlane.constant = cutRange[0] + (cutRange[1] - cutRange[0]) * share;
@@ -269,6 +293,7 @@ function fixTip(fix) {
     thicken: 'Gives a flat or paper-thin surface real thickness so it can be printed',
     split_to_fit: 'Cuts it into parts that each fit the bed, with pins so they glue back together lined up',
     reduce_detail: 'Simplifies the mesh so slicers load it quickly. Fine detail is kept where it matters.',
+    remove_base: 'Cuts away the table or turntable the scanner picked up under the object',
     cleanup: 'Shows a plan of the fixes first. Nothing changes until you press Clean up in the plan.',
   };
   if (fix.action === 'scale') return /^Saved in/.test(fix.label) ? 'The file was saved in other units, so it came in the wrong size. This scales it to what it should be.' : 'Scales the model down until it fits the bed';
@@ -381,6 +406,7 @@ const stateListeners = [];
 // ---------------------------------------------------------------- guided checklist
 
 const FIX_CODES = new Set([
+  'scan_table',
   'heavy_mesh', 'holes', 'non_manifold', 'self_intersections', 'inside_out', 'inconsistent_winding',
   'floating_debris', 'duplicate_faces', 'degenerate_faces', 'crossing_not_checked',
 ]);
@@ -430,7 +456,7 @@ function renderChecklist(state) {
   list.append(checklistRow(
     toFix.length ? (fixBlocked ? 'blocked' : 'todo') : 'done', 1, 'Fix problems',
     toFix.length ? `${toFix.length} thing${toFix.length === 1 ? '' : 's'} to fix` : 'No problems left',
-    { label: 'Clean up…', primary: fixBlocked, run: openCleanup, title: 'Shows a plan of the fixes first. Nothing changes until you press Clean up in the plan.' },
+    { label: 'Clean up…', run: openCleanup, title: 'Shows a plan of the fixes first. Nothing changes until you press Clean up in the plan.' },
   ));
 
   // 2. Stand it up
@@ -543,7 +569,6 @@ async function loadSettings() {
     presets = data.presets;
     materials = data.materials;
     showPrinterName();
-    if (!printerChosen) openPrinter();
   } catch (err) {
     showStatus(err.message, 'error');
   }
@@ -607,7 +632,11 @@ $('printer-form').addEventListener('submit', async (e) => {
     showPrinterName();
     $('printer-dialog').close();
     showStatus(`Printer set to ${printer.name}`);
-    if (docId) renderReport(await request(`api/doc/${docId}/state`));
+    if (docId) {
+      const state = await request(`api/doc/${docId}/state`);
+      renderReport(state);
+      finishChecking(state);
+    }
   } catch (err) {
     $('printer-error').textContent = err.message;
     $('printer-error').hidden = false;
@@ -734,9 +763,28 @@ async function showState(state, { keepView }) {
   if (state.has_colour && colouredDoc !== state.doc_id) $('toggle-colour').checked = true;
   if (state.has_colour) colouredDoc = state.doc_id;
   if (!state.has_colour) $('toggle-colour').checked = false;
+  sound = state.stats?.volume_mm3 != null && !(state.issues || []).some((i) => i.code === 'inside_out');
   showModel(model, { keepView });
+  tintInside();
   addProblemLines(state.highlights);
   renderReport(state);
+  finishChecking(state);
+}
+
+// A big scan is shown before its slowest check is done. Ask for the full
+// result and put it in the panel, unless the model has changed meanwhile.
+let checkNumber = 0;
+async function finishChecking(state) {
+  const mine = ++checkNumber;
+  if (!state.checking) return;
+  try {
+    const full = await request(`api/doc/${state.doc_id}/state?full=true`);
+    // A step that is running may still be cancelled, so wait for how it ends.
+    while (busy && mine === checkNumber) await new Promise((done) => { setTimeout(done, 300); });
+    if (mine !== checkNumber || docId !== state.doc_id || full.checking) return;
+    addProblemLines(full.highlights);
+    renderReport(full);
+  } catch (_) { /* the model may be closed; the panel already says what is not checked */ }
 }
 
 function setBusy(on) {
@@ -754,6 +802,7 @@ function exitModes({ keepBrush = false } = {}) {
   if (holing) stopHole();
   stopPick();
   stopPiece();
+  stopHoles();
   if (!lassoLayer.hidden) stopErase();
   if (mergeScan) stopMerge();
   if (combineScan) stopCombine();
@@ -834,6 +883,7 @@ async function change(path, body, receipt, busyText) {
 }
 
 const BUSY_TEXT = {
+  make_printable: 'Making it printable…',
   cleanup: 'Cleaning up…',
   make_solid: 'Rebuilding as a solid…',
   merge_scan: 'Lining up and fusing the scans…',
@@ -843,7 +893,7 @@ const BUSY_TEXT = {
   smooth_scan: 'Smoothing…',
   remove_spikes: 'Looking for spikes…',
   remesh: 'Evening out the triangles. A big model can take a minute…',
-  fill_curved: 'Filling the holes…',
+  fill_picked: 'Filling the holes…',
   repair_wound: 'Repairing the wound…',
   symmetry_repair: 'Rebuilding the damaged side…',
   photo_repair: 'Matching the photo to the model…',
@@ -869,6 +919,26 @@ function runAction(action, params = {}) {
     const steps = state.history.steps;
     return steps.length ? steps[state.history.position - 1]?.receipt : null;
   }, BUSY_TEXT[action]);
+}
+
+// The one big button: every repair in one go, undone in one go.
+// Only a person can tell a table from a wide brim, so that is the one question.
+async function makePrintable() {
+  if (!docId || busy) return undefined;
+  const forDoc = docId;
+  if (!(lastState?.issues || []).some((i) => i.code === 'scan_table')) return runAction('make_printable');
+  const ask = $('table-dialog');
+  if (ask.open) return undefined;
+  ask.returnValue = '';
+  // The second half of a double click must not answer the question.
+  const opened = performance.now();
+  const early = (e) => { if (e.detail && performance.now() - opened < 500) { e.preventDefault(); e.stopPropagation(); } };
+  ask.addEventListener('click', early, true);
+  ask.addEventListener('close', () => ask.removeEventListener('click', early, true), { once: true });
+  ask.showModal();
+  await new Promise((closed) => { ask.addEventListener('close', closed, { once: true }); });
+  if (docId !== forDoc || !['table', 'keep'].includes(ask.returnValue)) return undefined;
+  return runAction('make_printable', { keep_flat: ask.returnValue === 'keep' });
 }
 
 // ---------------------------------------------------------------- which way is up
@@ -1100,6 +1170,140 @@ $('pick-done').addEventListener('click', () => {
   runAction('lay_flat', { points });
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && picking) stopPick(); });
+
+// ---------------------------------------------------------------- fill holes
+
+// Every hole gets a ring on the model: amber will be filled, blue stays open.
+// A click on a hole, or inside it, switches it.
+let holeRings = null;  // { group, holes: [{ at, width_mm, fill, segments, mesh }] }
+const HOLE_FILL = new THREE.MeshBasicMaterial({ color: 0xf59e0b, depthTest: false, transparent: true });
+const HOLE_KEEP = new THREE.MeshBasicMaterial({ color: 0x38bdf8, depthTest: false, transparent: true, opacity: 0.85 });
+const RINGS_DRAWN = 300;  // the widest ones; smaller holes are only counted
+
+let holesAsked = 0;  // only the latest press of Fill holes counts
+async function startHoles() {
+  if (!docId || !content || busy) return;
+  exitModes();
+  const forDoc = docId;
+  holesAsked += 1;
+  const asked = holesAsked;
+  let found;
+  try {
+    found = (await request(`api/doc/${docId}/hole-rims`)).holes;
+  } catch (err) {
+    if (asked === holesAsked) showStatus(err.message, 'error');
+    return;
+  }
+  if (asked !== holesAsked || forDoc !== docId || !content || busy) return;
+  exitModes();  // another tool may have been opened while this loaded
+  if (!found.length) {
+    showStatus('This model has no holes to fill.');
+    return;
+  }
+  const group = new THREE.Group();
+  const size = new THREE.Box3().setFromObject(content).getSize(new THREE.Vector3()).length() / 2 || 50;
+  const rod = new THREE.CylinderGeometry(1, 1, 1, 6);
+  const up = new THREE.Vector3(0, 1, 0);
+  const holes = found.map((hole, n) => {
+    const p = hole.rim;
+    const segments = [];
+    for (let i = 0; i < p.length; i += 6) segments.push([new THREE.Vector3(p[i], p[i + 1], p[i + 2]), new THREE.Vector3(p[i + 3], p[i + 4], p[i + 5])]);
+    let mesh = null;
+    if (n < RINGS_DRAWN) {
+      mesh = new THREE.InstancedMesh(rod, HOLE_FILL, segments.length);
+      const thick = Math.min(size * 0.006, Math.max(hole.width_mm * 0.05, size * 0.002));
+      const place = new THREE.Matrix4();
+      segments.forEach(([a, b], k) => {
+        const along = b.clone().sub(a);
+        const length = along.length() || 1e-6;
+        const turn = new THREE.Quaternion().setFromUnitVectors(up, along.divideScalar(length));
+        place.compose(a.clone().add(b).multiplyScalar(0.5), turn, new THREE.Vector3(thick, length, thick));
+        mesh.setMatrixAt(k, place);
+      });
+      mesh.renderOrder = 12;
+      group.add(mesh);
+    }
+    return { at: hole.at, width: hole.width_mm, fill: !hole.keep, segments, mesh };
+  });
+  // Nothing but openings that look meant: whoever opens this wants them filled.
+  if (!holes.some((h) => h.fill)) holes.forEach((h) => { h.fill = true; });
+  holeRings = { group, holes, rod };
+  content.add(group);
+  document.body.classList.add('picking');
+  document.body.classList.remove('drawer-open');  // the tools would cover the model
+  $('holes-bar').hidden = false;
+  $('status').hidden = true;
+  showHoles();
+}
+
+function showHoles() {
+  const { holes } = holeRings;
+  for (const h of holes) if (h.mesh) h.mesh.material = h.fill ? HOLE_FILL : HOLE_KEEP;
+  const n = holes.filter((h) => h.fill).length;
+  $('holes-text').textContent = holes.length === 1
+    ? (n ? '1 hole' : 'The hole stays open')
+    : `${n} of ${holes.length} will be filled. Click a hole to change it.`;
+  $('holes-do').textContent = n === 1 ? 'Fill 1 hole' : `Fill ${n} holes`;
+  $('holes-do').disabled = n === 0;
+  $('holes-all').hidden = n === holes.length;
+}
+
+function stopHoles() {
+  if (!holeRings) return;
+  holeRings.group.removeFromParent();
+  for (const h of holeRings.holes) h.mesh?.dispose();
+  holeRings.rod.dispose();
+  holeRings = null;
+  document.body.classList.remove('picking');
+  $('holes-bar').hidden = true;
+}
+
+// The hole under a click: the smallest ring round it, or else the nearest rim.
+function holeAt(e) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  const flat = (v) => {
+    const p = content.localToWorld(v.clone()).project(camera);
+    return [(p.x + 1) / 2 * rect.width, (1 - p.y) / 2 * rect.height];
+  };
+  let around = null, smallest = Infinity, beside = null, nearest = 14;
+  for (const h of holeRings.holes) {
+    if (!h.mesh) continue;
+    let inside = false, near = Infinity, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [a, b] of h.segments) {
+      const [ax, ay] = flat(a), [bx, by] = flat(b);
+      if ((ay > y) !== (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)) inside = !inside;
+      const long = (bx - ax) ** 2 + (by - ay) ** 2;
+      const t = long ? Math.min(1, Math.max(0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / long)) : 0;
+      near = Math.min(near, Math.hypot(ax + t * (bx - ax) - x, ay + t * (by - ay) - y));
+      x0 = Math.min(x0, ax); x1 = Math.max(x1, ax); y0 = Math.min(y0, ay); y1 = Math.max(y1, ay);
+    }
+    const area = (x1 - x0) * (y1 - y0);
+    if (inside && area < smallest) { smallest = area; around = h; }
+    if (near < nearest) { nearest = near; beside = h; }
+  }
+  return beside || around;
+}
+
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!holeRings || !pointerStart || !content) return;
+  if (Math.hypot(e.clientX - pointerStart[0], e.clientY - pointerStart[1]) > 5) return;
+  const hole = holeAt(e);
+  if (!hole) return;
+  hole.fill = !hole.fill;
+  showHoles();
+});
+$('holes-open').addEventListener('click', startHoles);
+$('print-card').addEventListener('click', () => { if (docId && !busy) makePrintable(); });
+$('step-card').addEventListener('click', () => $('export-step').click());
+$('holes-all').addEventListener('click', () => { holeRings.holes.forEach((h) => { h.fill = true; }); showHoles(); });
+$('holes-cancel').addEventListener('click', stopHoles);
+$('holes-do').addEventListener('click', () => {
+  const points = holeRings.holes.filter((h) => h.fill).map((h) => h.at);
+  stopHoles();
+  runAction('fill_picked', { points });
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { holesAsked += 1; stopHoles(); } });
 
 // ---------------------------------------------------------------- erase an area
 
@@ -2121,8 +2325,8 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && mergeSca
 const TOOLS = {
   scan_to_print: {
     compare: true,
-    title: 'Scan to print', go: 'Clean up',
-    sub: 'Does the usual clean-up of a raw scan in one go: removes the scan table, smooths the surface, trims the triangle count and closes the model so it can be printed.',
+    title: 'Smooth and shrink', go: 'Go',
+    sub: 'For a grainy or very heavy scan. Removes the scan table, smooths the surface, brings the triangle count down to what you choose and closes the model.',
     fields: { target_triangles: { label: 'How much detail to keep', unit: 'triangles', step: 10000, levels: { Light: 50000, Standard: 100000, Fine: 250000 }, tip: 'Standard suits most prints. Fine keeps more surface detail and makes a bigger file.' } },
   },
   remove_base: {
@@ -2148,14 +2352,6 @@ const TOOLS = {
     fields: { target_triangles: { label: 'Triangles to aim for', step: 5000 } },
     options: { smooth: 'Smooth lightly afterwards' },
     hint: 'Very thin walls can be too fine for a low triangle count. MeshRight then uses a plainer method and tells you so.',
-  },
-  fill_curved: {
-    title: 'Fill holes', go: 'Fill',
-    sub: 'Fills holes with patches that follow the curve of the surface around them, so a hole in a rounded part gets a rounded patch and not a flat lid.',
-    fields: { max_hole_mm: { label: 'Fill holes up to', unit: 'mm', step: 1, levels: { 'Any size': 0, '5 mm': 5, '20 mm': 20, '50 mm': 50 }, tip: 'Holes wider than this are left open. Use it to keep openings that are meant to be there.' } },
-    options: { keep_round: 'Leave round holes open (screw holes, bores)' },
-    fixed: { max_hole_edges: 1000 },
-    live: holeLine,
   },
   set_origin: {
     title: 'Set origin', go: 'Move',
@@ -2330,44 +2526,6 @@ function levelField(name, f, p) {
   }
   box.append(span, group, exact);
   return box;
-}
-
-// Says how many holes the chosen size will fill, before anything is changed.
-async function holeLine(fields) {
-  const line = $('tool-live');
-  const input = fields.querySelector('[data-param="max_hole_mm"]');
-  const round = $('tool-options').querySelector('[data-param="keep_round"]');
-  const opened = toolOpen;
-  let holes;
-  try {
-    holes = (await request(`api/doc/${docId}/holes`)).holes;
-  } catch {
-    return;  // the tool still works without the count
-  }
-  if (toolOpen !== opened) return;
-  const edges = TOOLS.fill_curved.fixed.max_hole_edges;
-  const say = () => {
-    const limit = Math.max(0, Number(input.value) || 0);
-    const keepRound = !!round?.checked;
-    const fits = (h) => h.edges <= edges && (limit === 0 || h.width_mm <= limit) && !(keepRound && h.round);
-    const yes = holes.filter(fits);
-    const left = holes.filter((h) => !fits(h));
-    const kept = left.filter((h) => keepRound && h.round).length;
-    const many = (n) => `${n} hole${n === 1 ? '' : 's'}`;
-    let text;
-    if (!holes.length) text = 'This model has no holes to fill.';
-    else if (!yes.length) text = `Nothing would be filled. The smallest hole is ${fmt(Math.min(...holes.map((h) => h.width_mm)))} mm across.`;
-    else if (!left.length) text = `Fills ${holes.length === 1 ? 'the only hole' : `all ${holes.length} holes`}. The widest is ${fmt(Math.max(...yes.map((h) => h.width_mm)))} mm across.`;
-    else text = `Fills ${yes.length} of ${many(holes.length)}. Leaves ${left.length} open, the widest ${fmt(Math.max(...left.map((h) => h.width_mm)))} mm across.`;
-    if (holes.length && keepRound) text += kept ? ` ${kept} of those left open ${kept === 1 ? 'is' : 'are'} round.` : ' None of the holes is round.';
-    const torn = yes.filter((h) => h.ragged).length;
-    if (torn) text += ` ${torn === 1 ? (yes.length === 1 ? 'The hole it fills has' : 'One has') : `${torn} have`} a torn rim. Repair a wound gives a smoother patch on ${torn === 1 ? 'that one' : 'those'}.`;
-    line.textContent = text;
-    line.hidden = false;
-  };
-  input.addEventListener('input', say);
-  round?.addEventListener('change', say);
-  say();
 }
 
 async function openTool(action, extra = {}) {
@@ -3080,6 +3238,7 @@ function renderPlan(plan) {
     : openSurface
       ? 'Nothing here for Clean up. This is an open surface with no back, so there is no hole to fill. Use Give it thickness instead.'
       : 'Nothing to clean up. The surface already looks tidy.';
+  if (issues.some((i) => i.code === 'scan_table')) intro = 'The scan table is still attached, and Clean up does not take it off. Cancel and press Make it printable, which does. ' + intro;
   // Sizes below are in the file's units; at the wrong scale they mislead.
   if (units && doable.length) intro = `${units.title}, so the sizes below are probably wrong. Fix the size first (the buttons on the card), then clean up. ` + intro;
   $('plan-intro').textContent = intro;
@@ -3292,6 +3451,64 @@ async function exportAs(format) {
   }
 }
 
+// Save for CAD. The server redraws the part on a copy and says how well it
+// matches; a worker then writes the STEP file, so the page never freezes.
+function writeStep(recipe) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker('step_worker.js', { type: 'module' });
+    const done = (settle, value) => { worker.terminate(); settle(value); };
+    worker.onmessage = ({ data }) => (data.error ? done(reject, new Error(data.error)) : done(resolve, data.text));
+    worker.onerror = () => done(reject, new Error('The CAD file could not be written in this browser. Try Chrome, Edge or Firefox, up to date.'));
+    worker.postMessage(recipe);
+  });
+}
+
+async function exportStep() {
+  $('export-menu').open = false;
+  if (busy) return;
+  if (!docId) {
+    showStatus('Open a model first.', 'error');
+    return;
+  }
+  const forDoc = docId;
+  exitModes();
+  setBusy(true);
+  showStatus('Redrawing your part for CAD…', 'busy');
+  startProgress(forDoc);
+  try {
+    const made = await request(`api/doc/${forDoc}/cad-file`, { method: 'POST' });
+    stopProgress();
+    if (forDoc !== docId) return;
+    if (!made.recipe) {
+      showStatus(made.text);
+      return;
+    }
+    if (made.verdict !== 'reliable') {
+      $('step-text').textContent = made.text;
+      $('step-dialog').returnValue = '';
+      $('step-dialog').showModal();
+      await new Promise((closed) => { $('step-dialog').addEventListener('close', closed, { once: true }); });
+      if ($('step-dialog').returnValue !== 'apply') {
+        showStatus('Not saved. Your model is unchanged.');
+        return;
+      }
+    }
+    showStatus('Writing the CAD file…', 'busy');
+    const text = await writeStep(made.recipe);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'model/step' }));
+    link.download = made.filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    showStatus(`Saved as STEP. Check your Downloads folder.${made.verdict === 'reliable' ? ` ${made.text}` : ''}`);
+  } catch (err) {
+    showStatus(err.message, err.status === 409 ? 'info' : 'error');
+  } finally {
+    stopProgress();
+    setBusy(false);
+  }
+}
+
 async function exportColours(count) {
   showStatus('Grouping the colours…', 'busy');
   try {
@@ -3409,6 +3626,7 @@ $('redo').addEventListener('click', redo);
 $('revert').addEventListener('click', () => change('revert', null, () => 'Back to the original file'));
 
 $('save-project').addEventListener('click', saveProject);
+$('export-step').addEventListener('click', exportStep);
 $('export-colours').addEventListener('click', () => {
   $('export-menu').open = false;
   if (!docId || busy) return;
@@ -3897,7 +4115,7 @@ export {
   THREE, $, camera, controls, modelRoot, renderer, homeView, resetView,
   docId, busy, lastState, stateListeners, errorLog, lastFailedFile,
   printer, printerChosen, preferredSlicer, sendToSlicer, exportAs, runAction,
-  openCleanup, openUp, openPrinter, openFile, exitModes, toolActive,
+  openCleanup, makePrintable, openUp, openPrinter, openFile, exitModes, toolActive,
   showStatus, showTip, fmt, readStore, writeStore, FIX_CODES, STAND_CODES,
   undo, redo,
 };

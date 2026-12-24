@@ -12,6 +12,8 @@ from __future__ import annotations
 import numpy as np
 import trimesh
 
+from .words import plain
+
 SAMPLE_POINTS = 4000
 # Share of the added scan's points that must lie on the first scan.
 MIN_OVERLAP = 0.1
@@ -110,7 +112,7 @@ def merge(base: trimesh.Trimesh, added: trimesh.Trimesh, name: str, added_points
         )
     moved = added.copy()
     moved.apply_transform(matrix)
-    note = f"Lined up {name} (average gap {gap:.2g} mm, {overlap:.0%} overlap)"
+    note = f"Lined up {name} (average gap {plain(gap, 2)} mm, {overlap:.0%} overlap)"
     if not fuse:
         joined = trimesh.util.concatenate([base, moved])
         _colour_from_both(base, moved, joined)

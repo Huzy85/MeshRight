@@ -194,6 +194,8 @@ def symmetry_repair(
     if not combined.is_watertight:
         try:
             combined, _ = rep.fill_holes_curved(combined)
+            if mesh.is_watertight and not combined.is_watertight:
+                combined = rep.heal_small_faults(combined)
         except Exception:
             pass
 

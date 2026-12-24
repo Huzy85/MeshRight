@@ -26,7 +26,7 @@ happens on your own computer.
    [Releases page](https://github.com/Huzy85/MeshRight/releases) and
    double-click it. MeshRight opens in your web browser.
 2. Drop a model or scan onto the page, or click a sample model.
-3. Press the blue button on the card at the bottom. It always does the next
+3. Press the amber button on the card at the bottom. It always does the next
    right thing: fix, stand it up, choose your printer, export. Press **?** at
    any time for help.
 
@@ -34,9 +34,9 @@ happens on your own computer.
 
 1. **Open** a scan or model. MeshRight checks it and gives it a score from 0
    to 100, with every problem explained in plain English and shown on the model.
-2. **Follow the steps**: Fix problems, Stand it up, Fits your printer,
-   Export for your slicer. Each step is one button, and every change can be
-   undone. You can also step through the problems one at a time and skip any
+2. **Press Make it printable.** It takes off the scan table, removes stray
+   bits, closes the holes and puts the model on the bed. One Undo brings it
+   all back. You can also go through the problems one at a time and skip any
    you want to keep.
 3. **Print**: export a file, or open it straight in your slicer.
 
@@ -45,8 +45,8 @@ No settings to learn, no account, and your files never leave your computer.
 **Simple or Advanced.** A switch at the top picks how much you see, and it is
 remembered between visits. *Simple* shows one card with the score, one line
 on what is wrong and one button. *Advanced* shows every tool and number in a
-panel beside the model (drag it wider, or hide it with **T**), with the edit
-tools on the left rail. A view cube in the corner turns the model like a
+panel on the left (drag it wider, or fold it away with **T**), with the edit
+tools on a rail beside it. A view cube in the corner turns the model like a
 slicer does (keys 0 to 6 too).
 
 | Simple: one card, one button | Advanced: every step and problem | Clean up shows its plan first |
@@ -74,7 +74,9 @@ slicer does (keys 0 to 6 too).
   untouched and red where the surface moved, compared with your original file.
 
 **Fix**
-- **Clean up** in one click. It shows its plan first; choose Quick print,
+- **Make it printable** in one press. Holes are closed with patches that carry
+  on the surface around them, and the rest of the scan stays where it was.
+- **Clean up** is the same repair with choices. It shows its plan first; choose Quick print,
   Balanced, Keep all detail or Flexible (for TPU, which then gets a stricter
   wall check).
 - **Make Solid** rebuilds badly broken models as one closed solid.
@@ -147,17 +149,18 @@ In Advanced mode these sit under **Scan repair** in the tools panel. Each one
 opens a short dialog with plain settings. They are also available through
 `meshright mcp` (see Use) and the app's API.
 
-- **Scan to print**: one step that removes the scan table, smooths, reduces
-  detail to the triangle count you ask for, cleans up and makes a closed solid.
+- **Smooth and shrink**: for a grainy or very heavy scan. Removes the scan
+  table, smooths, brings the detail down to the triangle count you choose and
+  makes a closed solid.
 - **Smooth scan** (light, medium or heavy) without shrinking the model, and
   **Remove scan table** to cut away the flat table a scan was standing on.
   A closed model comes out with the cut sealed flat.
 - **Fill holes** with a patch that follows the curve of the surface around it,
   and **Repair a wound** for a broken-off area whose piece is lost. Wound
   repair smooths only around the holes it fills. The rest is left as scanned.
-  Fill holes can stop at a width in mm and can leave round holes (screw holes,
-  bores) open. It tells you first how many holes it will fill, and points you
-  to Repair a wound when a rim is torn.
+  Fill holes rings every hole on the model: amber ones will be filled, blue ones
+  stay open, and a click switches one. Round holes (screw holes, bores) start
+  as blue.
 - **Remove spikes**: presses down the sharp needles a scanner leaves where it
   misread the surface. Only each spike and the points touching it move.
 - **Join a broken piece** by clicking three matching spots on each part, then
@@ -184,11 +187,16 @@ opens a short dialog with plain settings. They are also available through
 
 ![A rough scan of a chain sprocket with a hub and keyway is prepared for CAD, gets a CAD score of 100 out of 100, and is rebuilt as a clean part of 3,176 triangles](docs/cad.gif)
 
-A scan is a skin of triangles. A CAD program wants sketches and solids. These
-tools, under **Scan repair** in Advanced mode, close most of that gap
-for mechanical parts. They do not turn a scan into an editable CAD model by
-themselves. They do not suit organic shapes such as figures, and CAD check
-tells you when a model is one of those.
+A scan is a skin of triangles. A CAD program wants solids with flat faces and
+true circles. For a simple mechanical part, choose **Export, STEP**. MeshRight
+redraws the part on a copy, checks it against your scan and saves a STEP file
+that CAD programs open as one solid. There is nothing to set, and your model
+does not change. If one area does not match your scan it asks before saving.
+Figures and other curved shapes do not suit CAD, and it says so. The STEP file
+holds the finished solid, not a list of editable sketches.
+
+If you want to work through it yourself, these tools are under **Scan repair**
+in Advanced mode:
 
 - **Prepare for CAD**: cuts the triangle count to a number a CAD program can
   convert (10,000 unless you choose another), stands the part square on its
@@ -216,16 +224,17 @@ tells you when a model is one of those.
   with the scan in millimetres. Steps, bosses, hubs, keyways and holes drilled
   in from the side are rebuilt. Slopes in more than one direction, rounded
   edges and holes at an angle are not, and CAD check says where they are. It
-  refuses when the match would be poor. The result is a clean mesh, not yet a
-  STEP file.
+  refuses when the match would be poor. The result is a clean mesh. Save it
+  as STEP from the Export menu to take it into a CAD program.
 
 Tested with FreeCAD 1.1.4 and Bambu Studio 2.08.02. In FreeCAD the DXF and
 the SVG open at true size with closed outlines and round holes as real
 circles, and extrude to a solid. The prepared model converts to a closed solid
 there and saves as STEP. Bambu Studio slices the prepared model with no
 warning. CAD check and Rebuild as a clean part are checked by MeshRight's own
-tests against parts of known size. Their output has not been opened in a CAD
-program yet. Other CAD programs have not been tested.
+tests against parts of known size. STEP files were opened in FreeCAD, where each
+came in as one valid solid with real round holes. Other CAD programs have not
+been tested.
 
 ## Ask AI
 
@@ -442,4 +451,8 @@ MeshRight is free software under the [GNU GPL v3](LICENSE). In plain words:
 you can use it for anything, including models you sell, and share it freely.
 If you share a changed version of MeshRight itself, you must share its source
 code under the same licence. The bundled [three.js](https://threejs.org)
-library is MIT licensed.
+library is MIT licensed. STEP files are written by
+[Open CASCADE](https://dev.opencascade.org), through
+[occt-wasm](https://github.com/andymai/occt-wasm), under the LGPL 2.1 with the
+Open CASCADE exception. Its licences and where to get its source are in
+`src/meshright/web/vendor/occt-wasm`.

@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import trimesh
 
+from .words import plain
+
 FLAT_CONE = np.radians(10.0)    # triangles this close in direction can belong to one flat face
 SMOOTH_WITHIN = np.radians(30.0)  # neighbours this close share their direction, to calm scan noise
 CURVE_FACET = np.radians(35.0)   # facets meeting at less than this are a round shape, not flat faces
@@ -375,8 +377,12 @@ def _lighten(mesh: trimesh.Trimesh, target: int) -> tuple[trimesh.Trimesh, bool]
     result = _merge_flat(mesh)  # exact, so it goes first
     if len(result.faces) <= target * 1.05:
         return result, False
-    floor = repair.surface_change(mesh, mesh)  # what the measure reads when nothing moved
-    allowed = floor + max(0.1 * _small(mesh), 0.5 * _tolerance(mesh))
+    allowed = max(0.1 * _small(mesh), 0.5 * _tolerance(mesh))
+    points, _ = trimesh.sample.sample_surface(mesh, 20_000, seed=0)
+
+    def close(lighter: trimesh.Trimesh) -> bool:
+        return float(np.quantile(repair.distance_to_surface(points, lighter), 0.98)) <= allowed
+
     closed = mesh.is_watertight
     for _ in range(12):
         count = len(result.faces)
@@ -385,12 +391,12 @@ def _lighten(mesh: trimesh.Trimesh, target: int) -> tuple[trimesh.Trimesh, bool]
         step = max(target, count // 2)
         lighter = repair.reduce_detail(result, step)
         good = (len(lighter.faces) < count * 0.97 and (lighter.is_watertight or not closed)
-                and repair.surface_change(mesh, lighter) <= allowed)
+                and close(lighter))
         if not good and step > target:
             # a gentler step before giving up
             lighter = repair.reduce_detail(result, int(count * 0.75))
             good = (len(lighter.faces) < count * 0.97 and (lighter.is_watertight or not closed)
-                    and repair.surface_change(mesh, lighter) <= allowed)
+                    and close(lighter))
         if not good:
             return result, True
         result = lighter
@@ -868,7 +874,7 @@ def measure(mesh: trimesh.Trimesh) -> dict:
 
 
 def _area(value: float) -> str:
-    return f"{value:,.0f}" if value >= 100 else f"{value:.2g}"
+    return f"{value:,.0f}" if value >= 100 else f"{plain(value, 2)}"
 
 
 def describe(found: dict) -> str:

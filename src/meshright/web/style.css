@@ -23,6 +23,7 @@
   --warn-ring: #f5b14a;
   --bad: #f2625b;
   --bad-ring: #f2625b;
+  --cube-face: #333c49;
   --viewer-top: #1d222a;
   --viewer-bottom: #0c0e12;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 30px rgba(0, 0, 0, 0.45);
@@ -54,6 +55,7 @@
     --warn-ring: #f0a020;
     --bad: #c8261d;
     --bad-ring: #ec4b42;
+    --cube-face: #ffffff;
     --viewer-top: #f5f6f7;
     --viewer-bottom: #dcdfe3;
     --shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 8px 26px rgba(15, 23, 42, 0.1);
@@ -607,6 +609,9 @@ dialog {
   overflow-y: auto;
 }
 dialog::backdrop { background: rgba(0, 0, 0, 0.28); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+/* The table question sits at the bottom, with the model in clear view. */
+#table-dialog { margin-bottom: 24px; }
+#table-dialog::backdrop { background: rgba(0, 0, 0, 0.12); backdrop-filter: none; -webkit-backdrop-filter: none; }
 dialog[open] { animation: sheet-in 0.22s ease; }
 @keyframes sheet-in { from { opacity: 0; transform: translateY(10px) scale(0.98); } }
 dialog h2 { margin: 0 0 4px; font: 600 20px/1.2 var(--display); letter-spacing: -0.02em; }
@@ -714,7 +719,6 @@ kbd {
 /* A narrow viewer (tablet, or a wide dock): the tool bar spans from the rail to the edge and the view cube steps aside. */
 @container (max-width: 860px) {
   .pill-bar.top { left: calc(var(--rail-w) + 20px); right: 12px; transform: none; max-width: none; width: auto; }
-  body[data-mode="simple"] .pill-bar.top { left: 12px; }
   #viewer:has(.pill-bar.top:not([hidden])) #corner-tr { display: none; }
 }
 #cleanup-preset { display: flex; margin: 12px 0 4px; }
@@ -885,9 +889,8 @@ body[data-mode="advanced"] #card { display: none !important; }
 #corner-br { right: 12px; bottom: 16px; }
 #corner-tr { right: 12px; top: 12px; flex-direction: column; align-items: flex-end; gap: 6px; }
 
-#view-cube { position: relative; width: 96px; height: 96px; touch-action: none; opacity: 0.55; transition: opacity 0.15s; }
-#view-cube:hover, #view-cube:focus-within, #view-cube.dragging { opacity: 1; }
-#view-cube canvas { display: block; position: absolute; left: 12px; top: 12px; width: 72px; height: 72px; cursor: grab; }
+#view-cube { position: relative; width: 96px; height: 96px; touch-action: none; }
+#view-cube canvas { display: block; position: absolute; left: 6px; top: 6px; width: 84px; height: 84px; cursor: grab; }
 #view-cube.dragging canvas { cursor: grabbing; }
 .cube-arrow {
   position: absolute; width: 18px; height: 18px; min-height: 0; padding: 0;
@@ -1031,6 +1034,16 @@ main { position: relative; overflow: hidden; }
 
 /* ------------------------------------------------------------ tablet and phone */
 
+/* With no message showing, the tip moves up into its place, clear of the model. */
+@media (min-width: 761px) {
+  #viewer:not(:has(.pill-bar.top:not([hidden]))) #status[hidden] ~ #tip { top: 16px; }
+}
+
+/* The card already gives the size; without it the bottom pill clears the card. */
+@media (max-width: 1440px) {
+  body[data-mode="simple"] #corner-size { display: none; }
+}
+
 @media (max-width: 1240px) {
   #card { bottom: 68px; left: calc(var(--rail-w) + 24px); right: 24px; width: auto; min-width: 0; max-width: 640px; transform: none; }
 }
@@ -1056,17 +1069,26 @@ main { position: relative; overflow: hidden; }
   #doc-tabs { display: none !important; }
   #rail { left: 8px; top: 8px; }
   #card { left: 8px; right: 8px; width: auto; min-width: 0; max-width: none; bottom: 8px; transform: none; }
-  #corner-bl, #corner-br { display: none !important; }
+  #corner-br, body[data-mode="advanced"] #corner-bl { display: none !important; }
+  /* On a phone the corner holds Undo alone, just above the card. */
+  #corner-bl { left: 8px; bottom: calc(var(--card-inset, 0px) + 8px); }
+  #corner-bl #redo, #corner-bl #history-open { display: none; }
+  #corner-bl #undo { width: 44px; min-height: 44px; }
+  #corner-bl:has(#undo:disabled) { display: none; }
   #corner-tr { right: 8px; top: 8px; }
   #view-cube { width: 72px; height: 72px; }
-  #view-cube canvas { left: 8px; top: 8px; width: 56px; height: 56px; }
+  #view-cube canvas { left: 2px; top: 2px; width: 68px; height: 68px; }
   .cube-arrow { display: none; }
   body[data-mode="advanced"] main { flex-direction: column; }
   body[data-mode="advanced"] #viewer { flex: none; height: 52vh; }
   body[data-mode="advanced"] #panel { width: auto !important; flex: 1; border-left: 0; border-top: 1px solid var(--separator); }
   body[data-mode="advanced"] #panel-resize { display: none; }
   body[data-mode="simple"] #panel { width: 100%; }
-  #status, #tip { max-width: calc(100% - 100px); left: 8px; transform: none; }
+  /* Messages sit there too, beside Undo. */
+  #viewer #status#status#status { top: auto; bottom: calc(var(--card-inset, 0px) + 8px); left: 68px; right: 8px; max-width: none; width: auto; transform: none; }
+  #viewer #status:not([hidden]) ~ #tip#tip#tip { display: none; }
+  /* The tip sits just above the card, clear of the rail, the cube and the Home and View buttons. */
+  #viewer #status ~ #tip#tip#tip { top: auto; bottom: calc(var(--card-inset, 0px) + 8px); left: calc(var(--rail-w) + 16px); right: 8px; width: auto; max-width: none; transform: none; }
   @keyframes drop-in { from { opacity: 0; transform: translateY(-6px); } }
 }
 
@@ -1390,4 +1412,27 @@ body[data-mode="simple"] .panel-foot { display: none; }
 }
 @media (max-width: 760px) {
   body[data-mode="advanced"] #panel-close { display: none; }
+}
+
+/* Scan repair: tools in groups that open one at a time */
+.tool-group { border-top: 1px solid var(--separator); }
+.tool-group > summary {
+  display: flex; align-items: center; gap: 8px; min-height: 40px;
+  list-style: none; cursor: pointer; border-radius: 8px;
+  font: 600 13px var(--font); color: var(--text);
+}
+.tool-group > summary::-webkit-details-marker { display: none; }
+.tool-group > summary small { font-weight: 400; font-size: 12px; color: var(--secondary); }
+.tool-group > summary::after { content: "›"; margin-left: auto; padding: 0 4px; color: var(--secondary); font-size: 16px; transition: transform 0.15s ease; }
+.tool-group[open] > summary::after { transform: rotate(90deg); }
+.tool-group[open] { padding-bottom: 10px; }
+
+/* Phone: the header keeps Ask AI, the mode switch, help, Export and Open. The
+   printer moves to the tool rail, in both modes. */
+@media (max-width: 480px) {
+  .brand, #printer-open, #update-link { display: none; }
+  .toolbar { justify-content: space-between; }
+  .mode-switch button { padding: 4px 8px; }
+  header .button { padding-left: 11px; padding-right: 11px; }
+  body[data-mode="advanced"] #rail .rail-btn[data-do="printer"] { display: inline-flex; }
 }

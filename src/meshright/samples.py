@@ -10,9 +10,9 @@ import numpy as np
 import trimesh
 
 SAMPLES = {
-    "broken-scan": ("broken_scan.stl", "A scan with holes, a loose crumb and rough spots. Try Clean up."),
+    "broken-scan": ("broken_scan.stl", "A scan with holes, a loose crumb and rough spots. Press Make it printable."),
     "face-relief": ("face_relief.stl", "An open surface like a face scan. Try Give it thickness."),
-    "scan-on-table": ("scan_on_table.stl", "A figure scanned with part of the table. Try Erase an area."),
+    "scan-on-table": ("scan_on_table.stl", "A figure scanned with part of the table. Press Make it printable."),
 }
 
 

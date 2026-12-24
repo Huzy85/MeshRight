@@ -21,6 +21,7 @@ from scipy.spatial import cKDTree
 
 from . import cad
 from .cad import AXES, VIEW, CadError
+from .finer import small_pieces
 
 CIRCLE_SIDES = 96
 SLAB_TRIES = (0.5, 0.3, 0.7, 0.15, 0.85)   # where in a slab its outline is looked for
@@ -60,6 +61,7 @@ class Step:
     end: float
     loops: list[dict] = field(default_factory=list)   # {"circle": (x, y, r)} or {"points": (n, 2)}
     text: str = ""
+    at: tuple[float, float] = (0.0, 0.0)              # exactly where it was drawn from and to, in model mm
 
 
 @dataclass
@@ -79,10 +81,10 @@ def _away(points: np.ndarray, mesh: trimesh.Trimesh) -> np.ndarray:
 
     The surface is first cut into small triangles, so the triangle nearest to
     a point is always among those whose middles are nearest to it."""
-    fine = mesh.subdivide_to_size(max(float(mesh.extents.max()) / FINENESS, 1e-6), max_iter=20)
-    corners = np.asarray(fine.triangles, dtype=np.float64)
+    corners = small_pieces(mesh.triangles, max(float(mesh.extents.max()) / FINENESS, 1e-6))
     middles = corners.mean(axis=1)
-    reach = float(np.linalg.norm(corners - middles[:, None, :], axis=2).max())
+    radius = np.linalg.norm(corners - middles[:, None, :], axis=2).max(axis=1)
+    reach = float(radius.max())
     tree = cKDTree(middles)
     gaps = np.full(len(points), np.inf)
     todo = np.arange(len(points))
@@ -90,9 +92,17 @@ def _away(points: np.ndarray, mesh: trimesh.Trimesh) -> np.ndarray:
         k = min(k, len(middles))
         far, near = tree.query(points[todo], k=k)
         far, near = far.reshape(len(todo), k), near.reshape(len(todo), k)
-        spread = np.repeat(points[todo], k, axis=0)
-        closest = trimesh.triangles.closest_point(corners[near.ravel()], spread)
-        gaps[todo] = np.linalg.norm(closest - spread, axis=1).reshape(len(todo), k).min(axis=1)
+        best = gaps[todo]
+        # The few nearest first. They rule out most of the others, whose
+        # nearest possible point is already further away than that.
+        for part in (slice(0, 3), slice(3, k)):
+            row, column = np.nonzero(far[:, part] - radius[near[:, part]] < best[:, None])
+            if len(row) == 0:
+                continue
+            at = points[todo[row]]
+            closest = trimesh.triangles.closest_point(corners[near[:, part][row, column]], at)
+            np.minimum.at(best, row, np.linalg.norm(closest - at, axis=1))
+        gaps[todo] = best
         # Sure only when every triangle that could be nearer was looked at.
         todo = todo[far[:, -1] < gaps[todo] + reach]
         if len(todo) == 0 or k == len(middles):
@@ -112,14 +122,19 @@ def compare(scan: trimesh.Trimesh, drawn: trimesh.Trimesh) -> dict:
     gaps = np.concatenate([_away(from_scan, drawn), _away(from_drawn, scan)])
     worst = int(np.argmax(gaps))
     size = float(np.linalg.norm(scan.extents))
-    allowed = max(0.3, 0.004 * size)
+    # 0.3 mm says nothing about a part 3 mm tall, and on a big one a step of 0.8 mm is still a step.
+    allowed = min(max(min(0.3, 0.01 * size), 0.004 * size), max(0.4, 0.001 * size))
+    typical = float(np.median(gaps))
+    # Noise is spread out. A flat area that lies off by a steady amount is a feature that got lost.
+    steady = 0.5 * allowed
     return {
-        "typical": float(np.median(gaps)),
+        "typical": typical,
         "most": float(np.percentile(gaps, 95)),
         "worst": float(gaps[worst]),
         "worst_at": [float(v) for v in points[worst]],
         "allowed": allowed,
         "within": float(np.mean(gaps <= allowed)),
+        "off": float(np.mean(gaps > steady)),
     }
 
 
@@ -314,7 +329,7 @@ def _along(mesh: trimesh.Trimesh, flats: list[cad.Flat], rounds: list[cad.Round]
         slab = m3.Manifold.extrude(_section(loops), b - a).translate([0.0, 0.0, a]).transform(_stand(axis))
         shape = shape + slab
         steps.append(Step("extrude", axis, a - low, b - low, loops,
-                          f"Draw an outline of {_words(loops)} and pull it from {a - low:.2f} to {b - low:.2f} mm."))
+                          f"Draw an outline of {_words(loops)} and pull it from {a - low:.2f} to {b - low:.2f} mm.", (float(a), float(b))))
     if not steps:
         return None
     drilled: dict[str, list] = {}
@@ -356,11 +371,12 @@ def _along(mesh: trimesh.Trimesh, flats: list[cad.Flat], rounds: list[cad.Round]
         deep = "right through" if across else f"{r.length:.2f} mm deep"
         steps.append(Step("hole", r.axis, start - far, end - far,
                           [{"circle": (r.centre[0], r.centre[1], r.diameter / 2)}],
-                          f"Drill a {r.diameter:.2f} mm hole from the side, {deep}."))
+                          f"Drill a {r.diameter:.2f} mm hole from the side, {deep}.", (float(start - 0.01), float(end + 0.01))))
     data = shape.to_mesh()
     if len(data.tri_verts) == 0:
         return None
-    return steps, trimesh.Trimesh(data.vert_properties[:, :3], data.tri_verts, process=True)
+    # Joining corners that lie close together could open it: it comes closed as it is.
+    return steps, trimesh.Trimesh(data.vert_properties[:, :3], data.tri_verts, process=False)
 
 
 def rebuild(mesh: trimesh.Trimesh) -> Rebuilt:
@@ -396,7 +412,7 @@ def score(match: dict) -> int:
     """The CAD score, 0 to 100: the share of the surface that the rebuilt part
     gets right. A part with one area badly out cannot score in the top band."""
     points = int(100 * match["within"])
-    if match["worst"] > 2 * match["allowed"]:
+    if match["worst"] > 2 * match["allowed"] or match["off"] > 0.02:
         points = min(points, 94)
     return points
 

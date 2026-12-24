@@ -48,12 +48,14 @@ def test_remove_base_stops_at_the_table_and_seals():
     assert "sealed" in receipt
 
 
-def test_remove_base_says_when_the_bottom_is_open():
+def test_remove_base_says_whether_the_bottom_is_sealed():
     scan = _ball_on_a_turntable()
     open_scan = trimesh.Trimesh(scan.vertices, scan.faces[scan.triangles_center[:, 2] > 0.2], process=False)
     out, receipt = actions.run_action(open_scan, "remove_base", {"margin_mm": 0.5})
-    assert out.bounds[0][2] == pytest.approx(1.5, abs=0.05)
-    assert "open" in receipt
+    # Cut clear of the table, then carried down to it again and closed flat.
+    assert out.bounds[0][2] == pytest.approx(1.0, abs=0.05)
+    assert out.is_watertight
+    assert "sealed flat" in receipt and "open" not in receipt
 
 
 def test_photo_repair_accepts_a_phone_sized_photo():

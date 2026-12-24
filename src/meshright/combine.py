@@ -59,7 +59,9 @@ def combine(base: trimesh.Trimesh, added: trimesh.Trimesh, name: str, matrix: np
 
     base_solid, base_note = _closed(base)
     added_solid, added_note = _closed(added)
-    touching = not (base_solid ^ added_solid).is_empty()
+    # Parts that only lie against each other share a skin with nothing in it.
+    shared = (base_solid ^ added_solid).volume()
+    touching = shared > 1e-6 * min(abs(base_solid.volume()), abs(added_solid.volume()))
 
     if how == "join":
         # Wholly inside the model, a join changes nothing; say so instead of "Joined".
@@ -67,7 +69,7 @@ def combine(base: trimesh.Trimesh, added: trimesh.Trimesh, name: str, matrix: np
             raise ValueError(f"{name} sits completely inside the model, so joining adds nothing. Move it so part of it sticks out.")
         result = base_solid + added_solid
         receipt = f"Joined {name} to the model"
-        if not touching:
+        if len(result.decompose()) >= len(base_solid.decompose()) + len(added_solid.decompose()):
             receipt += "; they do not touch, so they will print as separate pieces"
     elif how == "subtract":
         if not touching:

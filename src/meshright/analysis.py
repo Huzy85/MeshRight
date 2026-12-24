@@ -14,6 +14,7 @@ import numpy as np
 import trimesh
 
 from . import formats
+from .words import plain
 
 SUPPORTED_EXTENSIONS = (
     ".stl", ".obj", ".ply", ".3mf", ".glb", ".gltf", ".off", ".amf",
@@ -49,14 +50,20 @@ def small_pieces(mesh: trimesh.Trimesh, labels: np.ndarray) -> np.ndarray:
 
 # Highest score a model with a blocking error can get.
 UNPRINTABLE_SCORE_CAP = 59
+# Highest score when a check had to be skipped: 100 would promise too much.
+NOT_FULLY_CHECKED_CAP = 95
 
 # Outside this range the units are probably wrong (the file stores none).
 TINY_MODEL_MM = 10
 PRINTABLE_MIN_MM = 1.0  # smaller than this cannot be printed at all
 
-# Above this the self-crossing check is skipped when a file opens (it would
-# take too long); Clean up reduces the detail and checks afterwards.
-MAX_CROSSING_CHECK_TRIANGLES = 600_000
+# Above this the app shows the model first and finishes the self-crossing check
+# in the background: it takes seconds per million triangles.
+QUICK_CROSSING_TRIANGLES = 400_000
+# Above this the check is skipped, and the report says so: it needs about
+# 0.6 GB of memory per million triangles.
+MAX_CROSSING_CHECK_TRIANGLES = 12_000_000
+LATER = "later"  # stands in for the crossing faces while that check still runs
 
 PLA_DENSITY_G_CM3 = 1.24
 
@@ -113,6 +120,20 @@ class Report:
 
 
 def load_mesh(path: str | Path, file_type: str | None = None) -> trimesh.Trimesh:
+    """As _load_mesh, and a file broken in a way nobody thought of gets a
+    plain answer too."""
+    try:
+        return _load_mesh(path, file_type)
+    except (ValueError, MemoryError, OSError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - half a file can fail anywhere in the readers
+        log.warning("Could not read %s: %r", Path(path).suffix, exc)
+        raise MeshLoadError(
+            "This file could not be read. It may be damaged or only partly downloaded. Try saving or downloading it again."
+        ) from exc
+
+
+def _load_mesh(path: str | Path, file_type: str | None = None) -> trimesh.Trimesh:
     """Load a mesh file in millimetres, Z up, with vertices merged by position.
 
     UVs and normals are dropped on purpose: they split vertices along texture
@@ -201,6 +222,8 @@ def load_mesh(path: str | Path, file_type: str | None = None) -> trimesh.Trimesh
         raise MeshLoadError("The file is damaged: some triangles point to corners that do not exist.")
     if not np.all(np.isfinite(vertices)):
         raise MeshLoadError("The file is damaged: some corners have no valid position.")
+    if colours is None and len(vertices) == 3 * len(faces):
+        vertices, faces = _join_corners(vertices, faces)
     try:
         mesh = trimesh.Trimesh(vertices=vertices, faces=faces, vertex_colors=colours, process=True, validate=False)
     except Exception as exc:
@@ -218,6 +241,29 @@ def load_mesh(path: str | Path, file_type: str | None = None) -> trimesh.Trimesh
     if notes:
         mesh.metadata["notice"] = " ".join(notes)
     return mesh
+
+
+def _join_corners(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """An STL lists every triangle's corners separately. Join the ones at
+    exactly the same spot, keeping the order they first appear in. Sorting one
+    number per corner is much quicker on big scans than trimesh's own search,
+    which then only has the few near-doubles left to do."""
+    bits = np.ascontiguousarray(vertices + 0.0).view(np.uint64)  # + 0.0 turns -0 into 0
+    mix = np.array([0x9E3779B97F4A7C15, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9], dtype=np.uint64)
+    keys = (bits ^ (bits >> np.uint64(29))) * mix
+    keys = keys[:, 0] ^ (keys[:, 1] >> np.uint64(7)) ^ (keys[:, 2] << np.uint64(3))
+    order = np.argsort(keys, kind="stable")
+    new = np.r_[True, keys[order][1:] != keys[order][:-1]]
+    group = np.cumsum(new) - 1
+    first = order[new]
+    if not np.array_equal(bits[order], bits[first][group]):
+        return vertices, faces  # two different spots share a number: leave it to trimesh
+    by_place = np.argsort(first)
+    rank = np.empty(len(first), dtype=np.int64)
+    rank[by_place] = np.arange(len(first))
+    number = np.empty(len(vertices), dtype=np.int64)
+    number[order] = rank[group]
+    return vertices[first[by_place]], number[faces]
 
 
 # Above this many triangles the user is told to reduce detail first.
@@ -283,7 +329,7 @@ def _unit_fixes(largest: float, units: tuple[str, ...]) -> list[dict]:
 
     return [
         {
-            "label": f"Saved in {unit}: make it {largest * UNIT_FACTORS[unit]:.4g} mm",
+            "label": f"Saved in {unit}: make it {plain(largest * UNIT_FACTORS[unit], 4)} mm",
             "action": "convert_units",
             "params": {"from_units": unit},
         }
@@ -401,7 +447,7 @@ def _stability_issues(mesh: trimesh.Trimesh) -> list[Issue]:
     return [Issue(
         code="small_contact",
         severity="warning",
-        title=f"Only {area:.2g} mm² touches the bed",
+        title=f"Only {plain(area, 2)} mm² touches the bed",
         detail=(
             "A tiny contact spot can wobble or come loose while printing. Cutting a "
             "thin flat base gives it something to stand on."
@@ -461,6 +507,33 @@ def _open_surface_fixes(mesh: trimesh.Trimesh) -> list[dict]:
     return []
 
 
+def has_scan_table(mesh: trimesh.Trimesh, open_edges: np.ndarray) -> bool:
+    """Whether the scan still has the table it stood on: an open, flat sheet at
+    the bottom whose rim reaches clearly further out than the object on it.
+
+    A model's own base is not a table: the walls above its rim are as wide as
+    the rim itself, and a closed base has no open rim at all."""
+    from .actions import _table_height
+
+    if len(open_edges) == 0 or mesh.extents[2] < 2:
+        return False
+    table_z = _table_height(mesh)
+    if table_z is None:
+        return False
+    margin = max(1.0, 0.02 * float(mesh.extents[2]))
+    rim = mesh.vertices[np.unique(open_edges)]
+    rim = rim[np.abs(rim[:, 2] - table_z) <= margin]
+    above = mesh.vertices[mesh.vertices[:, 2] > table_z + margin]
+    if len(rim) < 8 or len(above) < 20:
+        return False
+    if float(above[:, 2].max()) - table_z < 0.1 * float(mesh.extents[:2].max()):
+        return False  # a shallow relief on its own backing sheet
+    rim_size, above_size = np.ptp(rim[:, :2], axis=0), np.ptp(above[:, :2], axis=0)
+    if np.any(rim_size < 0.9 * mesh.extents[:2]):
+        return False
+    return float(np.prod(above_size)) < 0.6 * float(np.prod(rim_size))
+
+
 def find_crossing_faces(mesh: trimesh.Trimesh) -> np.ndarray | None:
     """Faces that cut through their own piece, or None if the mesh is too
     complex to check in reasonable time."""
@@ -504,7 +577,7 @@ def _fit_issues(mesh: trimesh.Trimesh, printer) -> list[Issue]:
     fits_turned = all(np.sort([ex, ey, ez]) <= np.sort([bx, by, bz]))
     shrink = max(float(f"{factor * 0.98:.3g}"), 1e-6)
     detail = (
-        f"It is {ex:.4g} × {ey:.4g} × {ez:.4g} mm, and the {printer.name} prints up to "
+        f"It is {plain(ex, 4)} × {plain(ey, 4)} × {plain(ez, 4)} mm, and the {printer.name} prints up to "
         f"{bx:g} × {by:g} × {bz:g} mm."
     )
     if fits_turned:
@@ -527,7 +600,7 @@ def _fit_issues(mesh: trimesh.Trimesh, printer) -> list[Issue]:
 def analyze(mesh: trimesh.Trimesh, crossing: np.ndarray | None | bool = True, printer=None) -> Report:
     """Check a mesh. ``crossing`` can pass in self-intersecting faces already
     found (they do not change when a model is only moved, turned or scaled);
-    True means find them now, None means the check was skipped. ``printer``
+    True means find them now, None means the check was skipped, LATER that it is still running. ``printer``
     (from settings) adds a fits-the-bed check and sets the material."""
     faces_total = len(mesh.faces)
     issues: list[Issue] = []
@@ -550,6 +623,21 @@ def analyze(mesh: trimesh.Trimesh, crossing: np.ndarray | None | bool = True, pr
     open_edges = unique_edges[edge_use == 1]
     nonmanifold_edges = unique_edges[edge_use > 2]
 
+    table = has_scan_table(mesh, open_edges)
+    if table:
+        issues.append(Issue(
+            code="scan_table",
+            severity="warning",
+            title="The scan table is still attached",
+            detail=(
+                "The flat sheet under the object looks like the table it was scanned on. "
+                "Remove it first, or it will be printed as part of the model."
+            ),
+            count=1,
+            penalty=10,
+            fixes=[{"label": "Remove scan table", "action": "remove_base", "params": {"margin_mm": 0.5}}],
+        ))
+
     holes = _count_loops(open_edges)
     if holes:
         issues.append(Issue(
@@ -562,7 +650,8 @@ def analyze(mesh: trimesh.Trimesh, crossing: np.ndarray | None | bool = True, pr
             ),
             count=holes,
             penalty=_scaled_penalty(holes, 5, 40),
-            fixes=_open_surface_fixes(mesh) if holes <= 50 else [],
+            # With a table in the way, thickness would only thicken the table.
+            fixes=_open_surface_fixes(mesh) if holes <= 50 and not table else [],
         ))
 
     if len(nonmanifold_edges):
@@ -632,7 +721,21 @@ def analyze(mesh: trimesh.Trimesh, crossing: np.ndarray | None | bool = True, pr
             penalty=10,
         ))
 
-    if crossing is None:
+    checking = isinstance(crossing, str) and crossing == LATER
+    if checking:
+        crossing = None
+        issues.append(Issue(
+            code="crossing_checking",
+            severity="info",
+            title="One check is still running",
+            detail=(
+                "Looking for places where the surface cuts through itself. On a big scan this "
+                "takes a little longer. You can carry on; the result appears here by itself."
+            ),
+            count=1,
+            penalty=0,
+        ))
+    elif crossing is None:
         issues.append(Issue(
             code="crossing_not_checked",
             severity="info",
@@ -674,6 +777,15 @@ def analyze(mesh: trimesh.Trimesh, crossing: np.ndarray | None | bool = True, pr
         ))
 
     # --- Will it stand on the bed?
+    elif volume is not None and 2 * volume <= 1e-6 * float(mesh.area) * float(mesh.extents.max()):
+        issues.append(Issue(
+            code="no_thickness",
+            severity="error",
+            title="The model has no thickness",
+            detail="Its front and back lie on top of each other, so there is nothing to print.",
+            count=1,
+            penalty=45,
+        ))
     if watertight and winding_ok and volume is not None and volume > 0:
         issues.extend(_stability_issues(mesh))
 
@@ -693,7 +805,7 @@ def analyze(mesh: trimesh.Trimesh, crossing: np.ndarray | None | bool = True, pr
             code="tiny_model",
             # Below a millimetre nothing prints, so it must not read "Ready".
             severity="error" if too_small else "info",
-            title=f"{'Too small to print' if too_small else 'Very small'}: only {largest:.3g} mm across",
+            title=f"{'Too small to print' if too_small else 'Very small'}: only {plain(largest, 3)} mm across",
             detail=(
                 "STL files do not store units, so a model saved in inches, "
                 "centimetres or metres opens far too small. If it should be "
@@ -707,7 +819,7 @@ def analyze(mesh: trimesh.Trimesh, crossing: np.ndarray | None | bool = True, pr
         issues.append(Issue(
             code="huge_model",
             severity="info",
-            title=f"Very large: {largest / 1000:.3g} m across",
+            title=f"Very large: {plain(largest / 1000, 3)} m across",
             detail=(
                 "STL files do not store units, so a model saved in micrometres "
                 "opens far too big. If it should be smaller, fix the units."
@@ -724,8 +836,8 @@ def analyze(mesh: trimesh.Trimesh, crossing: np.ndarray | None | bool = True, pr
             code="off_bed",
             severity="info",
             title=(
-                f"Part of the model is below the bed ({-lowest:.3g} mm)"
-                if below else f"Floating {lowest:.3g} mm above the bed"
+                f"Part of the model is below the bed ({plain(-lowest, 3)} mm)"
+                if below else f"Floating {plain(lowest, 3)} mm above the bed"
             ),
             detail=(
                 "Most slicers drop models onto the bed for you, but putting it "
@@ -770,9 +882,15 @@ def analyze(mesh: trimesh.Trimesh, crossing: np.ndarray | None | bool = True, pr
     if not printable:
         # Any blocking problem keeps the score out of the "looks fine" range.
         score = min(score, UNPRINTABLE_SCORE_CAP)
-    if printable and score >= 90 and any(i.code in ("may_tip_over", "small_contact", "off_bed") for i in issues):
+    if crossing is None and not checking:
+        score = min(score, NOT_FULLY_CHECKED_CAP)
+    if printable and score >= 90 and any(i.code in ("may_tip_over", "small_contact", "off_bed", "inconsistent_winding", "inside_out") for i in issues):
         # "Ready to print" beside "needs standing up" reads as a contradiction.
         verdict = "Nearly ready to print"
+    elif printable and score >= 90 and checking:
+        verdict = "Looks good so far"
+    elif printable and score >= 90 and crossing is None:
+        verdict = "Looks good, but not fully checked"
     elif printable and score >= 90:
         verdict = "Ready to print"
     elif printable:

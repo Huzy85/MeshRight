@@ -18,6 +18,9 @@ from typing import Any
 import numpy as np
 import trimesh
 
+from .finer import TooFine, split_long_edges
+from .words import plain
+
 AXES = {"x": 0, "y": 1, "z": 2}
 UNIT_FACTORS = {"inches": 25.4, "centimetres": 10.0, "metres": 1000.0, "micrometres": 0.001}
 
@@ -102,11 +105,11 @@ def _clean_params(act: Action, raw: dict) -> dict:
             except (TypeError, ValueError, OverflowError):
                 raise ActionError(f"{p.name} must be a number.") from None
             if not np.isfinite(value) or abs(value) > LIMIT_MM:
-                raise ActionError(f"{p.name} must be a normal number, between -{LIMIT_MM:g} and {LIMIT_MM:g}.")
+                raise ActionError(f"{p.name} must be a normal number, between -{plain(LIMIT_MM, 7)} and {plain(LIMIT_MM, 7)}.")
             if p.minimum is not None and value < p.minimum:
-                raise ActionError(f"{p.name} must be at least {p.minimum:g}.")
+                raise ActionError(f"{p.name} must be at least {plain(p.minimum, 7)}.")
             if p.maximum is not None and value > p.maximum:
-                raise ActionError(f"{p.name} must be at most {p.maximum:g}.")
+                raise ActionError(f"{p.name} must be at most {plain(p.maximum, 7)}.")
         elif p.kind == "points":
             try:
                 value = np.asarray(value, dtype=np.float64)
@@ -115,9 +118,9 @@ def _clean_params(act: Action, raw: dict) -> dict:
             if value.ndim != 2 or value.shape[1] != 3 or not np.all(np.isfinite(value)) or np.abs(value).max(initial=0) > LIMIT_MM:
                 raise ActionError(f"{p.name} must be a list of [x, y, z] points.")
             if p.minimum is not None and len(value) < p.minimum:
-                raise ActionError(f"Pick at least {p.minimum:g} points.")
+                raise ActionError(f"Pick at least {plain(p.minimum, 7)} points.")
             if p.maximum is not None and len(value) > p.maximum:
-                raise ActionError(f"Pick at most {p.maximum:g} points.")
+                raise ActionError(f"Pick at most {plain(p.maximum, 7)} points.")
         elif p.kind == "numbers":
             try:
                 value = np.asarray(value, dtype=np.float64).ravel()
@@ -126,9 +129,9 @@ def _clean_params(act: Action, raw: dict) -> dict:
             if not np.all(np.isfinite(value)) or np.abs(value).max(initial=0) > LIMIT_MM:
                 raise ActionError(f"{p.name} must be a list of normal numbers.")
             if p.minimum is not None and len(value) < p.minimum:
-                raise ActionError(f"{p.name} needs at least {p.minimum:g} numbers.")
+                raise ActionError(f"{p.name} needs at least {plain(p.minimum, 7)} numbers.")
             if p.maximum is not None and len(value) > p.maximum:
-                raise ActionError(f"{p.name} can have at most {p.maximum:g} numbers.")
+                raise ActionError(f"{p.name} can have at most {plain(p.maximum, 7)} numbers.")
         elif p.kind == "text":
             value = str(value)
             if not value:
@@ -156,12 +159,15 @@ def run_action(mesh: trimesh.Trimesh, name: str, params: dict | None = None) -> 
 
     mesh = colour.real(mesh)  # a heat map is only a view: steps work on the real model
     from .progress import Cancelled, report
+    from .repair import RepairError
 
     report()  # a step cancelled before it started does not start
     try:
         result, receipt = act.run(mesh.copy(), **clean)
     except (ActionError, MemoryError, Cancelled):
         raise
+    except RepairError as exc:
+        raise ActionError(str(exc)) from exc
     except Exception as exc:  # geometry libraries fail in many ways on odd shapes
         log.warning("Action %s failed: %r", name, exc)
         raise ActionError(
@@ -181,11 +187,11 @@ def run_action(mesh: trimesh.Trimesh, name: str, params: dict | None = None) -> 
 
 
 def _mm(value: float) -> str:
-    return f"{value:.4g} mm"
+    return f"{plain(value, 4)} mm"
 
 
 def _size(mesh: trimesh.Trimesh) -> str:
-    return " × ".join(f"{v:.4g}" for v in mesh.extents) + " mm"
+    return " × ".join(f"{plain(v, 4)}" for v in mesh.extents) + " mm"
 
 
 # ---------------------------------------------------------------- transforms
@@ -206,7 +212,7 @@ AXIS = Param("axis", "choice", "Which direction: x (left-right), y (front-back) 
 )
 def move(mesh, x, y, z):
     mesh.apply_translation((x, y, z))
-    return mesh, f"Moved by {x:g}, {y:g}, {z:g} mm"
+    return mesh, f"Moved by {plain(x, 7)}, {plain(y, 7)}, {plain(z, 7)} mm"
 
 
 @action(
@@ -234,7 +240,7 @@ def rotate(mesh, axis, degrees):
 def scale(mesh, factor):
     before = _size(mesh)
     mesh.apply_scale(factor)
-    return mesh, f"Scaled ×{factor:g}: {before} → {_size(mesh)}"
+    return mesh, f"Scaled ×{plain(factor, 7)}: {before} → {_size(mesh)}"
 
 
 @action(
@@ -250,7 +256,7 @@ def resize(mesh, axis, size_mm):
         raise ActionError(f"The model has no size along {axis.upper()}, so it cannot be resized that way.")
     factor = size_mm / current
     mesh.apply_scale(factor)
-    return mesh, f"Set {axis.upper()} size to {_mm(size_mm)} (×{factor:.4g}); now {_size(mesh)}"
+    return mesh, f"Set {axis.upper()} size to {_mm(size_mm)} (×{plain(factor, 4)}); now {_size(mesh)}"
 
 
 @action(
@@ -263,7 +269,7 @@ def resize(mesh, axis, size_mm):
 def convert_units(mesh, from_units):
     factor = UNIT_FACTORS[from_units]
     mesh.apply_scale(factor)
-    return mesh, f"Converted from {from_units} to millimetres (×{factor:g}); now {_size(mesh)}"
+    return mesh, f"Converted from {from_units} to millimetres (×{plain(factor, 7)}); now {_size(mesh)}"
 
 
 @action(
@@ -391,6 +397,19 @@ def add_flat_base(mesh, depth_mm):
 # ---------------------------------------------------------------- repairs
 
 @action(
+    "make_printable",
+    "Make it printable",
+    "Does everything a scan needs before printing in one go: takes off the scan table if there is one, deletes stray bits, "
+    "closes every opening, repairs the surface and puts the model on the bed. If the model is still broken it is rebuilt as one solid.",
+    [Param("keep_flat", "boolean", "The wide flat part at the bottom belongs to the model. Leave it off to have it removed as a scan table.", default=False)],
+)
+def make_printable(mesh, keep_flat):
+    from . import ready
+
+    return ready.make_printable(mesh, keep_flat=bool(keep_flat))
+
+
+@action(
     "cleanup",
     "Clean up",
     "One-click repair that tidies the model and gets it ready to print: it deletes stray bits, fills holes, fixes surfaces that poke through themselves, and removes unnecessary detail.",
@@ -430,12 +449,13 @@ def cleanup(mesh, remove_loose_pieces, fill, fix_crossing, reduce, close_open_ed
     ],
 )
 def make_solid(mesh, detail_mm):
-    from . import repair
+    from . import ready, repair
 
     try:
-        return repair.make_solid(mesh, detail_mm)
+        solid, said = repair.make_solid(mesh, detail_mm)
     except ValueError as exc:
         raise ActionError(str(exc)) from exc
+    return solid, said + (". The hollow inside was filled" if ready._filled_inside(mesh, solid) else "")
 
 
 # ---------------------------------------------------------------- editing
@@ -527,6 +547,8 @@ def part_from_area(mesh, lasso, view, eye, facing_only, thickness_mm, side, gap_
         part = repair.thicken(patch, thickness_mm, outward=outside, gap_mm=gap_mm if outside else 0.0)
     except ValueError as exc:
         raise ActionError(str(exc)) from exc
+    if not part.is_watertight or not part.is_winding_consistent or part.volume <= 0:
+        raise ActionError("The surface here is too tangled to build a part on. Press Make it printable first, then try again.")
     where = f"on the outside with a {gap_mm:g} mm gap" if outside else "behind the surface"
     return part, f"Made a {thickness_mm:g} mm part from the selected area, fitting {where}"
 
@@ -702,11 +724,21 @@ def reduce_detail(mesh, triangles):
 def smooth_scan(mesh, strength):
     import trimesh.smoothing as sm
 
-    iters = {"light": 5, "medium": 12, "heavy": 25}[strength]
-    result = mesh.copy()
-    result.merge_vertices()  # split corners would tear apart when smoothed
-    sm.filter_taubin(result, lamb=0.5, nu=0.53, iterations=iters)
     from . import repair
+
+    iters = {"light": 5, "medium": 12, "heavy": 25}[strength]
+    # On a model of few, big triangles the same passes eat into the shape:
+    # go easier until it keeps its size.
+    while True:
+        result = repair.join_corners(mesh)  # split corners would tear apart when smoothed
+        sm.filter_taubin(result, lamb=0.5, nu=0.53, iterations=iters)
+        if np.all(result.extents >= 0.95 * mesh.extents):
+            break
+        if iters == 1 and np.all(result.extents >= 0.9 * mesh.extents):
+            break
+        if iters == 1:
+            raise ActionError("This model has too few triangles to smooth without losing its shape. Nothing was changed.")
+        iters = max(1, iters // 2)
     moved = repair.describe_change(repair.surface_change(mesh, result))
     return result, f"Applied {strength} smoothing ({iters} passes); {moved}"
 
@@ -751,16 +783,44 @@ def remove_base(mesh, margin_mm):
         kept = trimesh.Trimesh(verts, faces, process=True)
     if len(kept.faces) == 0:
         raise ActionError("The cut would remove the whole model. Is the scan the right way up?")
-    kept = repair.tidy(trimesh.Trimesh(kept.vertices, kept.faces, process=False))
+    kept = _drop_table_crumbs(repair.tidy(trimesh.Trimesh(kept.vertices, kept.faces, process=False)), cut_z)
+    was_open = _open_at(kept, cut_z)
+    if was_open:
+        # The margin keeps the cut clear of the table, not to make the object shorter.
+        kept = repair.flat_lid(kept, cut_z, down=float(margin_mm))
     low = float(mesh.bounds[0][2])
     ending = (
-        "The bottom is sealed flat." if kept.is_watertight
+        "The bottom is sealed flat, level with the table." if was_open and not _open_at(kept, cut_z)
+        else "The bottom is sealed flat." if not was_open
         else "The bottom is open where the table was: run Clean up or Cut a flat bottom to close it."
     )
     return kept, (
         f"Found the table surface {base_z - low:.1f} mm above the lowest point and cut {float(margin_mm):g} mm above it, "
         f"removing the bottom {cut_z - low:.1f} mm of the scan. {ending}"
     )
+
+
+def _open_at(mesh, height: float) -> bool:
+    """Whether the level cut at ``height`` left an open rim."""
+    from . import repair
+
+    edges = repair._open_edges(mesh)
+    near = 1e-5 * float(np.linalg.norm(mesh.extents))
+    return bool(len(edges)) and bool((np.abs(np.asarray(mesh.vertices)[edges, 2] - height) <= near).all(axis=1).any())
+
+
+def _drop_table_crumbs(mesh, cut_z: float):
+    """Drop the loose flakes a bumpy table leaves just above the cut: separate
+    pieces that rise less than 1 mm over it. The object itself always stays."""
+    from trimesh.graph import connected_component_labels
+
+    labels = connected_component_labels(mesh.face_adjacency, node_count=len(mesh.faces))
+    tops = np.full(labels.max() + 1, -np.inf)
+    np.maximum.at(tops, labels, mesh.triangles[:, :, 2].max(axis=1))
+    keep = tops > cut_z + 1.0
+    if keep.all() or not keep.any():
+        return mesh
+    return mesh.submesh([np.flatnonzero(keep[labels])], append=True, repair=False)
 
 
 def _table_height(mesh) -> float | None:
@@ -781,7 +841,7 @@ def _table_height(mesh) -> float | None:
         return None
     z, area = centre_z[level], mesh.area_faces[level]
     band = max(span * 0.005, 0.2)  # mm: wider than scanner noise on a flat table
-    index = np.floor((z - z_lo) / band).astype(int)
+    index = np.maximum(0, np.floor((z - z_lo) / band).astype(int))  # an average can round to just below the lowest point
     per_band = np.bincount(index, weights=area)
     # A surface on a band edge falls into two bands: count neighbours together.
     padded = np.pad(per_band, 1)
@@ -886,6 +946,41 @@ def fill_curved(mesh, max_hole_edges, max_hole_mm=0.0, keep_round=False):
 
 
 @action(
+    "fill_picked",
+    "Fill picked holes",
+    "Fills the holes you picked with patches that carry on the surface around them. Every other opening stays exactly as it is.",
+    [Param("points", "points", "One spot on the rim of each hole to fill.", minimum=1, maximum=20000)],
+)
+def fill_picked(mesh, points):
+    from dataclasses import replace
+
+    from . import repair
+
+    holes, rims = repair.hole_rims(mesh)
+    if not holes:
+        raise ActionError("There are no holes in this model.")
+    from scipy.spatial import cKDTree
+
+    corners = np.concatenate([np.unique(r) for r in rims])
+    owner = np.repeat(np.arange(len(holes)), [len(np.unique(r)) for r in rims])
+    far, nearest = cKDTree(np.asarray(mesh.vertices)[corners]).query(points)
+    if float(np.max(far)) > 0.01 * float(np.linalg.norm(mesh.extents)):
+        raise ActionError("One of those spots is not on the rim of a hole. The model may have changed: open Fill holes again.")
+    picked = set(owner[nearest].tolist())
+    chosen = [replace(h, fill=i in picked) for i, h in enumerate(holes)]
+    result = repair.fill_holes(mesh, chosen)
+    closed = [h for h in chosen if h.fill]
+    missed = len(repair._hole_info(result)) - (len(holes) - len(closed))
+    if missed >= len(closed):
+        raise ActionError("Those holes could not be filled on their own. Try Make it printable, or fill all of them at once.")
+    if missed > 0:
+        return result, f"Filled {len(closed) - missed} of the {len(closed)} holes you picked; the other {missed} could not be closed"
+    note = f"Filled {len(closed)} hole{'s' if len(closed) != 1 else ''} (widest {plain(max(h.across_mm for h in closed), 3)} mm)"
+    left = len(holes) - len(closed)
+    return result, note + (f"; left {left} open" if left else "")
+
+
+@action(
     "remove_spikes",
     "Remove spikes",
     "Presses down the sharp needles and pimples a scanner leaves where it misread the surface. Only each spike and the points touching it move. The rest of the model, and the real corners and edges of a part, stay exactly where they are.",
@@ -898,8 +993,7 @@ def remove_spikes(mesh, strength):
     result, count = repair.remove_spikes(mesh, heights)
     if not count:
         return mesh, "No spikes found. For an all-over grainy surface use Smooth scan."
-    base = mesh.copy()
-    base.merge_vertices()
+    base = repair.join_corners(mesh)
     note = f"Pressed down {count} spike{'s' if count != 1 else ''}."
     if len(base.vertices) == len(result.vertices):
         moved = int((np.abs(np.asarray(base.vertices) - np.asarray(result.vertices)).max(axis=1) > 1e-9).sum())
@@ -923,8 +1017,7 @@ def remove_spikes(mesh, strength):
 def repair_wound(mesh, smooth_passes, max_hole_edges):
     from . import repair
 
-    working = mesh.copy()
-    working.merge_vertices()  # split corners would tear apart when smoothed
+    working = repair.join_corners(mesh)  # split corners would tear apart when smoothed
     loops = repair.boundary_loops(working)
     if not loops:
         return working, "No open hole was found, so there is no wound to repair."
@@ -1011,8 +1104,7 @@ def scan_to_print(mesh, target_triangles):
     started = len(mesh.faces)
     # Weld split corners first: smoothing a mesh whose triangles do not share
     # corners pulls each triangle apart and leaves gaps everywhere.
-    result = mesh.copy()
-    result.merge_vertices()
+    result = repair.join_corners(mesh)
 
     # Step 1: remove the scan table if there is one
     if result.extents[2] >= 2 and _table_height(result) is not None:
@@ -1395,6 +1487,39 @@ def make_mold_action(mesh, wall_mm, clearance_mm, smooth_fine_details, include_c
 # ---------------------------------------------------------------- remesh
 
 
+def _same_body(before: trimesh.Trimesh, after: trimesh.Trimesh) -> bool:
+    """Whether a new set of triangles still has the same size and material."""
+    if np.abs(after.bounds - before.bounds).max() > 0.03 * float(np.linalg.norm(before.extents)):
+        return False
+    if not before.is_watertight or not after.is_watertight:
+        return True
+    return abs(abs(float(after.volume)) / max(abs(float(before.volume)), 1e-12) - 1) < 0.1
+
+
+def _closed_again(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Mend the few spots where a new set of triangles did not meet."""
+    from dataclasses import replace
+
+    from . import repair
+
+    mesh = repair.heal_small_faults(mesh)
+    if not mesh.is_watertight:
+        mesh = repair.fill_holes(mesh, [replace(h, fill=True, reason="") for h in repair._hole_info(mesh)])
+    return mesh
+
+
+def _can_be_merged(vertices: np.ndarray, faces: np.ndarray) -> bool:
+    """Try a small part first. On a tangled surface hardly any triangles can be
+    merged, and the whole of it would then take hours to get nowhere."""
+    import fast_simplification
+
+    height = vertices[faces[:, 0], 0]
+    part = faces[np.argsort(height)[len(faces) // 2 - 20_000:len(faces) // 2 + 20_000]]
+    used, part = np.unique(part, return_inverse=True)
+    left = fast_simplification.simplify(vertices[used], part.reshape(-1, 3), target_reduction=0.5)[1]
+    return len(left) < 0.7 * 40_000
+
+
 @action(
     "remesh",
     "Even out triangles",
@@ -1418,7 +1543,6 @@ def make_mold_action(mesh, wall_mm, clearance_mm, smooth_fine_details, include_c
 )
 def remesh(mesh, target_triangles, smooth):
     import fast_simplification as _fs
-    import trimesh.remesh as _tr
     import trimesh.smoothing as _ts
 
     from . import repair
@@ -1432,9 +1556,16 @@ def remesh(mesh, target_triangles, smooth):
     # back open is redone the plainer way below.
     result, plain = None, False
     try:
-        even = repair.even_triangles(mesh, target)
-        if len(even.faces) and not (mesh.is_watertight and not even.is_watertight):
-            result = even
+        # Thin walls need finer triangles than were asked for: try up to four times as many.
+        for tries in (target, 2 * target, 4 * target):
+            if tries > max(target, 200_000):
+                break
+            even = repair.even_triangles(mesh, tries)
+            if mesh.is_watertight and not even.is_watertight:
+                even = _closed_again(even)
+            if len(even.faces) and not (mesh.is_watertight and not even.is_watertight) and _same_body(mesh, even):
+                result = even
+                break
     except Exception as exc:  # noqa: BLE001 - the plainer way still works
         log.info("remesh: even rebuild failed: %r", exc)
     if result is None:
@@ -1443,7 +1574,13 @@ def remesh(mesh, target_triangles, smooth):
         faces = np.asarray(mesh.faces, dtype=np.int64)
         # Split every long edge, then merge small triangles down to the target.
         target_edge = float(np.sqrt(mesh.area / target) * 1.4)
-        out_v, out_f = _tr.subdivide_to_size(verts, faces, max_edge=target_edge, max_iter=8)
+        try:
+            out_v, out_f = split_long_edges(verts, faces, target_edge, most=2_000_000)
+        except TooFine:
+            raise ActionError("This model is too large and thin for that many triangles. Try a smaller number.") from None
+        if len(out_f) > max(400_000, 1.5 * target) and not _can_be_merged(out_v, out_f):
+            raise ActionError("This surface is too tangled to even out at that number of triangles. "
+                              "Press Make it printable first, or try a smaller number. Nothing was changed.")
         for _ in range(6):  # fast_simplification removes at most about 60% in one go
             current = len(out_f)
             if current <= target * 1.05:
@@ -1456,9 +1593,14 @@ def remesh(mesh, target_triangles, smooth):
             if len(out_f) >= prev * 0.97:
                 break  # no longer getting anywhere
         result = trimesh.Trimesh(out_v, out_f, process=False)
+        if not _same_body(mesh, result) or (mesh.is_watertight and not result.is_watertight):
+            raise ActionError("This model is too thin for that many triangles, and the walls would run together. "
+                              "Try a bigger number. Nothing was changed.")
 
     if smooth:
-        _ts.filter_taubin(result, lamb=0.5, nu=0.53, iterations=5)
+        smoothed = _ts.filter_taubin(result.copy(), lamb=0.5, nu=0.53, iterations=5)
+        if _same_body(mesh, smoothed):
+            result = smoothed
 
     after_count = len(result.faces)
     spread_after = repair.edge_spread(result)
@@ -1678,10 +1820,10 @@ def measure_for_cad(mesh):
     [],
 )
 def check_for_cad(mesh):
-    from . import cad, rebuild
+    from . import cad, cad_file
 
     try:
-        return mesh, rebuild.check(mesh)["text"]
+        return mesh, cad_file.check(mesh)["text"]
     except cad.CadError as exc:
         raise ActionError(str(exc)) from exc
 
@@ -1691,15 +1833,14 @@ def check_for_cad(mesh):
     "Rebuild as a clean part",
     "Replaces a scanned mechanical part with a clean version drawn from straight edges, true circles and "
     "round holes, and reports how closely it matches the scan. It suits plates, brackets and blocky parts. "
-    "It refuses when the match would be poor, so run CAD check first if you are not sure. "
-    "The model must be closed and standing square: run Make Solid and Prepare for CAD first.",
+    "It closes holes and squares the part up first. It refuses when the match would be poor.",
     [],
 )
 def rebuild_for_cad(mesh):
-    from . import cad, rebuild
+    from . import cad, cad_file
 
     try:
-        found = rebuild.check(mesh)
+        found = cad_file.check(mesh)
     except cad.CadError as exc:
         raise ActionError(str(exc)) from exc
     if found["verdict"] == "no":

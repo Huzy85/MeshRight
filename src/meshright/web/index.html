@@ -45,6 +45,7 @@
           <button type="button" role="menuitem" id="export-colours" hidden>3MF in colours<small>Painted for a multi-colour printer</small></button>
           <button type="button" role="menuitem" data-format="obj">OBJ<small>Other 3D apps; keeps colours</small></button>
           <button type="button" role="menuitem" data-format="ply">PLY<small>Keeps colours; for other 3D apps</small></button>
+          <button type="button" role="menuitem" id="export-step">STEP<small>For CAD programs. Parts with flat sides and round holes</small></button>
           <button type="button" role="menuitem" id="save-project">MeshRight project<small>Save your work to carry on later</small></button>
           <div id="slicer-items" hidden></div>
         </div>
@@ -78,7 +79,7 @@
 
       <!-- Left: the tool rail. Which buttons show depends on the mode. -->
       <nav id="rail" aria-label="Tools">
-        <button type="button" class="rail-btn" data-do="fix" data-only="simple" title="Fix the problems the check found: holes, loose bits, inside-out triangles. You see the plan before anything changes.">
+        <button type="button" class="rail-btn" data-do="fix" data-only="simple" title="Fix the problems the check found: holes, loose bits, inside-out triangles. Undo brings it all back.">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 3.5a3.5 3.5 0 0 0-4.6 4.4L3.5 13.3a1.4 1.4 0 0 0 2 2l5.4-5.4a3.5 3.5 0 0 0 4.4-4.6l-2 2-1.6-.4-.4-1.6z"/></svg>
           <span>Fix</span>
         </button>
@@ -273,6 +274,12 @@
         <span>Click the separate piece you want to erase</span>
         <button type="button" id="piece-cancel">Cancel</button>
       </div>
+      <div id="holes-bar" class="pill-bar top" hidden>
+        <span id="holes-text" aria-live="polite"></span>
+        <button type="button" id="holes-all">Fill all</button>
+        <button type="button" class="primary" id="holes-do">Fill</button>
+        <button type="button" id="holes-cancel">Cancel</button>
+      </div>
       <div id="tool-bar" class="pill-bar top" hidden>
         <span id="tool-bar-text"></span>
         <button type="button" id="tool-bar-undo">Remove last</button>
@@ -442,68 +449,83 @@
         <section id="sec-scan">
           <h2>Scan repair</h2>
           <div class="purpose">
-            <button type="button" class="card" data-tool="scan_to_print" title="One step for a raw scan: removes the scan table, smooths the surface, trims the triangle count and closes the model">
+            <button type="button" class="card" id="print-card" title="Takes off the scan table, removes stray bits, closes the holes and puts the model on the bed. Undo brings it all back.">
               <svg viewBox="0 0 64 48" aria-hidden="true"><path d="M26 4h12v8l-6 7-6-7z"/><path d="M14 26h36M12 33h40M10 40h44"/></svg>
-              <strong>Print it</strong><span>Clean a raw scan in one go</span>
+              <strong>Print it</strong><span>Fix a raw scan in one go</span>
             </button>
-            <button type="button" class="card" data-tool="prepare_for_cad" title="Cuts the triangle count to what a CAD program can convert, stands the model square and sets it on zero">
+            <button type="button" class="card" id="step-card" title="Redraws a simple part with straight edges and true circles and saves it as a STEP file. This model is not changed.">
               <svg viewBox="0 0 64 48" aria-hidden="true"><path d="M20 14l14-6 14 6v18l-14 6-14-6z"/><path d="M20 14l14 6 14-6M34 20v18"/><path d="M10 12v22M7 12h6M7 34h6"/></svg>
-              <strong>Into CAD</strong><span>Light and square for FreeCAD</span>
+              <strong>Into CAD</strong><span>Save as a STEP file</span>
             </button>
             <button type="button" class="card" data-tool="repair_wound" title="For a ragged hole where a piece is missing: smooths the rim of the hole only, then fills it">
               <svg viewBox="0 0 64 48" aria-hidden="true"><path d="M40 9a16 16 0 1 1-12 1"/><path d="M28 10l4 5-3 4 5 3" stroke-dasharray="3 3"/><path d="M32 4v6M29 7h6"/></svg>
               <strong>Mend a break</strong><span>Fill a ragged hole</span>
             </button>
           </div>
-          <div class="row">
-            <button type="button" class="soft" data-tool="remove_base" title="Cuts away the table or turntable the scanner picked up under the object, and closes the bottom">Remove scan table</button>
-            <button type="button" class="soft" data-tool="remove_spikes" title="Presses down the sharp needles a scanner leaves. Nothing else moves.">Remove spikes</button>
-          </div>
-          <div class="row">
-            <button type="button" class="soft" data-tool="smooth_scan" title="Takes the grainy noise off a scanned surface">Smooth scan</button>
-            <button type="button" class="soft" data-tool="remesh" title="Rebuilds the surface from triangles that are all about the same size. The shape stays the same.">Even out triangles</button>
-          </div>
-          <div class="row">
-            <button type="button" class="soft" data-tool="fill_curved" title="Fills holes with patches that follow the curve of the surface, so a hole in a rounded part gets a rounded patch">Fill holes</button>
-            <button type="button" class="soft" data-tool="repair_wound" title="For a ragged hole where a piece is missing: smooths the rim of the hole only, then fills it">Repair a wound</button>
-          </div>
-          <div class="row">
-            <button type="button" class="soft" data-tool="symmetry_repair" title="For a part that should be the same on both sides: rebuilds the damaged side as a mirror image of the good side">Mirror repair</button>
-            <button type="button" class="soft" id="photo-open" title="Use a photo of the part before it broke to decide which holes to fill and where the patches must stop">Photo repair</button>
-          </div>
-          <div class="row">
-            <label class="button soft" for="join-input" title="Put a snapped-off piece back on: click matching spots on both break surfaces and they are joined into one model">Join a broken piece…</label>
-            <input id="join-input" type="file" accept=".stl,.obj,.ply,.3mf,.glb,.gltf,.off,.amf,.usd,.usda,.usdc,.usdz" hidden>
-            <button type="button" class="soft" data-tool="seam_polish" title="Smooths the line where a broken piece was joined back on. Use it straight after Join a broken piece.">Polish seam</button>
-          </div>
-          <div class="row">
-            <button type="button" class="soft" id="extend-start" title="Regrows a snapped-off tab, ear or lug from the break, following the bend and taper it had">Rebuild a broken end</button>
-            <button type="button" class="soft" data-tool="curvature_map" title="Colours the model by its shape: bumps orange, dents blue, flat areas grey. Undo takes the colours off again.">Curvature map</button>
-          </div>
-          <div class="row">
-            <label class="button soft" for="accuracy-input" title="Choose the file as it was before the repair. The model is coloured to show how far the repair moved the surface.">Repair accuracy…</label>
-            <input id="accuracy-input" type="file" accept=".stl,.obj,.ply,.3mf,.glb,.gltf,.off,.amf,.usd,.usda,.usdc,.usdz" hidden>
-            <button type="button" class="soft" data-tool="analyse_mold" title="Checks whether the part can be cast in a mold, how many pieces the mold needs and which details would be lost">Check for a mold</button>
-          </div>
-          <div class="row">
-            <button type="button" class="soft" data-tool="make_mold" title="Builds a printable split mold around the part, for casting copies in silicone or resin">Make a mold</button>
-          </div>
-          <h3 class="subhead">Take it into CAD</h3>
-          <div class="row">
-            <button type="button" class="soft" data-tool="prepare_for_cad" title="Cuts the triangle count to what a CAD program can convert, stands the model square on its flat faces and puts the origin under its middle">Prepare for CAD</button>
-            <button type="button" class="soft" data-tool="measure_for_cad" title="Lists the overall size, where each flat face sits, and every round hole and shaft with its diameter and centre. Nothing is changed.">Measure for CAD</button>
-          </div>
-          <div class="row">
-            <button type="button" class="soft" data-tool="set_origin" title="Moves the model so its middle, its lowest corner or the middle of its underside sits at zero">Set origin</button>
-          </div>
-          <div class="row">
-            <button type="button" class="soft" data-tool="check_for_cad" title="Scores out of 100 how well this model can be turned into a clean CAD part, and says what to do if it cannot. Nothing is changed.">CAD check</button>
-            <button type="button" class="soft" data-tool="rebuild_for_cad" title="Replaces a scanned mechanical part with a clean version drawn from straight edges, true circles and round holes, and reports how closely it matches the scan">Rebuild as a clean part</button>
-          </div>
-          <div class="row">
-            <button type="button" class="soft" id="outline-start" title="Saves the flat outline of the model at any height as a DXF or SVG drawing, to trace and extrude in a CAD program">Outline drawing…</button>
-          </div>
-          <p class="hint">For scans and broken parts. Scan to print does the usual clean-up in one go. The colour maps are only a view: Undo takes them off, and they are never saved into your file.</p>
+          <details class="tool-group" open>
+            <summary>Clean a scan <small>table, noise, holes</small></summary>
+            <div class="row">
+              <button type="button" class="soft" data-tool="remove_base" title="Cuts away the table or turntable the scanner picked up under the object, and closes the bottom">Remove scan table</button>
+              <button type="button" class="soft" data-tool="remove_spikes" title="Presses down the sharp needles a scanner leaves. Nothing else moves.">Remove spikes</button>
+            </div>
+            <div class="row">
+              <button type="button" class="soft" data-tool="smooth_scan" title="Takes the grainy noise off a scanned surface">Smooth scan</button>
+              <button type="button" class="soft" data-tool="remesh" title="Rebuilds the surface from triangles that are all about the same size. The shape stays the same.">Even out triangles</button>
+            </div>
+            <div class="row">
+              <button type="button" class="soft" id="holes-open" title="Shows every hole on the model. Click the ones to leave open, then fill the rest.">Fill holes</button>
+              <button type="button" class="soft" data-tool="repair_wound" title="For a ragged hole where a piece is missing: smooths the rim of the hole only, then fills it">Repair a wound</button>
+            </div>
+            <div class="row">
+              <button type="button" class="soft" data-tool="scan_to_print" title="Like Print it, but you choose how much to smooth and how many triangles to keep">Smooth and shrink…</button>
+            </div>
+          </details>
+          <details class="tool-group">
+            <summary>Mend a broken part <small>join, mirror, rebuild</small></summary>
+            <div class="row">
+              <label class="button soft" for="join-input" title="Put a snapped-off piece back on: click matching spots on both break surfaces and they are joined into one model">Join a broken piece…</label>
+              <input id="join-input" type="file" accept=".stl,.obj,.ply,.3mf,.glb,.gltf,.off,.amf,.usd,.usda,.usdc,.usdz" hidden>
+              <button type="button" class="soft" data-tool="seam_polish" title="Smooths the line where a broken piece was joined back on. Use it straight after Join a broken piece.">Polish seam</button>
+            </div>
+            <div class="row">
+              <button type="button" class="soft" data-tool="symmetry_repair" title="For a part that should be the same on both sides: rebuilds the damaged side as a mirror image of the good side">Mirror repair</button>
+              <button type="button" class="soft" id="photo-open" title="Use a photo of the part before it broke to decide which holes to fill and where the patches must stop">Photo repair</button>
+            </div>
+            <div class="row">
+              <button type="button" class="soft" id="extend-start" title="Regrows a snapped-off tab, ear or lug from the break, following the bend and taper it had">Rebuild a broken end</button>
+            </div>
+          </details>
+          <details class="tool-group">
+            <summary>CAD by hand <small>measure, outline, rebuild</small></summary>
+            <div class="row">
+              <button type="button" class="soft" data-tool="prepare_for_cad" title="Cuts the triangle count to what a CAD program can convert, stands the model square on its flat faces and puts the origin under its middle">Prepare for CAD</button>
+              <button type="button" class="soft" data-tool="measure_for_cad" title="Lists the overall size, where each flat face sits, and every round hole and shaft with its diameter and centre. Nothing is changed.">Measure for CAD</button>
+            </div>
+            <div class="row">
+              <button type="button" class="soft" data-tool="check_for_cad" title="Scores out of 100 how well this model can be turned into a clean CAD part, and says what to do if it cannot. Nothing is changed.">CAD check</button>
+              <button type="button" class="soft" data-tool="rebuild_for_cad" title="Replaces a scanned mechanical part with a clean version drawn from straight edges, true circles and round holes, and reports how closely it matches the scan">Rebuild as a clean part</button>
+            </div>
+            <div class="row">
+              <button type="button" class="soft" id="outline-start" title="Saves the flat outline of the model at any height as a DXF or SVG drawing, to trace and extrude in a CAD program">Outline drawing…</button>
+              <button type="button" class="soft" data-tool="set_origin" title="Moves the model so its middle, its lowest corner or the middle of its underside sits at zero">Set origin</button>
+            </div>
+          </details>
+          <details class="tool-group">
+            <summary>Check the surface <small>curvature, accuracy</small></summary>
+            <div class="row">
+              <button type="button" class="soft" data-tool="curvature_map" title="Colours the model by its shape: bumps orange, dents blue, flat areas grey. Undo takes the colours off again.">Curvature map</button>
+              <label class="button soft" for="accuracy-input" title="Choose the file as it was before the repair. The model is coloured to show how far the repair moved the surface.">Repair accuracy…</label>
+              <input id="accuracy-input" type="file" accept=".stl,.obj,.ply,.3mf,.glb,.gltf,.off,.amf,.usd,.usda,.usdc,.usdz" hidden>
+            </div>
+          </details>
+          <details class="tool-group">
+            <summary>Molds <small>check, make</small></summary>
+            <div class="row">
+              <button type="button" class="soft" data-tool="analyse_mold" title="Checks whether the part can be cast in a mold, how many pieces the mold needs and which details would be lost">Check for a mold</button>
+              <button type="button" class="soft" data-tool="make_mold" title="Builds a printable split mold around the part, for casting copies in silicone or resin">Make a mold</button>
+            </div>
+          </details>
+          <p class="hint">For scans and broken parts. Print it does the usual repairs in one go. The colour maps are only a view: Undo takes them off, and they are never saved into your file.</p>
         </section>
 
         <details class="disclosure" id="details-disclosure">
@@ -532,7 +554,7 @@
           <button type="button" class="icon" id="foot-redo" title="Redo the change you undid (Ctrl+Y)" aria-label="Redo" disabled>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 5 16 8.5 12.5 12M16 8.5H8a4 4 0 0 0 0 8h3"/></svg>
           </button>
-          <button type="button" class="primary" id="foot-fix" title="Fix the problems the check found. You see the plan before anything changes.">Make it printable</button>
+          <button type="button" class="primary" id="foot-fix" title="Fixes what the check found in one press. Undo brings it all back.">Make it printable</button>
         </div>
       </div>
     </aside>
@@ -791,6 +813,28 @@
       <div class="dialog-actions">
         <button type="submit" value="apply" class="primary">Export</button>
         <button type="submit" value="cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="table-dialog" aria-labelledby="table-title">
+    <form method="dialog">
+      <h2 id="table-title">Is the flat part at the bottom the scan table?</h2>
+      <p class="sub">It is wider than the object standing on it. Scanners often pick up the table as well.</p>
+      <div class="dialog-actions">
+        <button type="submit" value="table" class="primary">Yes, take it off</button>
+        <button type="submit" value="keep">No, it is part of my model</button>
+        <button type="submit" value="cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="step-dialog" aria-labelledby="step-title">
+    <form method="dialog">
+      <h2 id="step-title">Please check this part</h2>
+      <p class="sub" id="step-text"></p>
+      <div class="dialog-actions">
+        <button type="submit" value="apply" class="primary">Save it anyway</button>
+        <button type="submit" value="cancel">Do not save</button>
       </div>
     </form>
   </dialog>

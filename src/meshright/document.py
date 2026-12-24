@@ -103,6 +103,7 @@ class Document:
     # Guards this document's steps: one change at a time, and readers take a
     # consistent snapshot (other documents are not held up).
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    _checking: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def snapshot(self) -> trimesh.Trimesh:
         """The current mesh, read safely. Meshes are never changed in place,
@@ -146,8 +147,10 @@ class Document:
         much memory. Meshes shared between steps (and the original) are
         counted once."""
         while len(self.steps) > 1 and (len(self.steps) > MAX_UNDO_STEPS or self.undo_bytes() > MAX_UNDO_BYTES):
+            home, name, _ = self._crossing_home(1)
+            known = getattr(home, name)
             oldest = self.steps.pop(0)
-            self.base, self.base_crossing = oldest.mesh, oldest.crossing
+            self.base, self.base_crossing = oldest.mesh, known
             self.dropped += 1
 
     def undo_bytes(self) -> int:
@@ -177,35 +180,64 @@ class Document:
             self._forget_oldest()
             self.position = len(self.steps)
 
+    def _crossing_home(self, position: int) -> tuple[object, str, trimesh.Trimesh]:
+        """Where the self-crossing result for a step is kept, and the mesh it
+        belongs to. Moves, turns and scaling reuse the result from before them."""
+        while position:
+            step = self.steps[position - 1]
+            act = REGISTRY.get(step.action)
+            if step.action == "revert":
+                return self, "original_crossing", self.original
+            if step.crossing is not _UNKNOWN or act is None or not act.keeps_shape:
+                return step, "crossing", step.mesh
+            position -= 1
+        if self.base is not None:
+            return self, "base_crossing", self.base
+        return self, "original_crossing", self.original
+
     def crossing(self):
         """Self-crossing faces of the current mesh, reusing earlier results
         when only moves, turns or scaling happened since."""
         from .analysis import find_crossing_faces
 
-        def original():
-            if self.original_crossing is _UNKNOWN:
-                self.original_crossing = find_crossing_faces(self.original)
-            return self.original_crossing
+        home, name, mesh = self._crossing_home(self.position)
+        if getattr(home, name) is _UNKNOWN:
+            setattr(home, name, find_crossing_faces(mesh))
+        return getattr(home, name)
 
-        def at(position: int):
-            if position == 0:
-                if self.base is not None:
-                    if self.base_crossing is _UNKNOWN:
-                        self.base_crossing = find_crossing_faces(self.base)
-                    return self.base_crossing
-                return original()
-            step = self.steps[position - 1]
-            if step.crossing is _UNKNOWN:
-                act = REGISTRY.get(step.action)
-                if step.action == "revert":
-                    step.crossing = original()
-                elif act is not None and act.keeps_shape:
-                    step.crossing = at(position - 1)
-                else:
-                    step.crossing = find_crossing_faces(step.mesh)
-            return step.crossing
+    def crossing_so_far(self):
+        """As crossing(), but on a big scan that is not checked yet it answers
+        LATER at once, so the model can be shown while the check runs."""
+        from .analysis import LATER, QUICK_CROSSING_TRIANGLES
 
-        return at(self.position)
+        home, name, mesh = self._crossing_home(self.position)
+        if getattr(home, name) is _UNKNOWN and len(mesh.faces) > QUICK_CROSSING_TRIANGLES:
+            return LATER
+        return self.crossing()
+
+    def finish_crossing(self) -> None:
+        """Work out the check that crossing_so_far() put off, without holding
+        up changes to the model meanwhile."""
+        from .analysis import find_crossing_faces
+
+        with self.lock:
+            home, name, mesh = self._crossing_home(self.position)
+            if getattr(home, name) is not _UNKNOWN:
+                return
+        with self._checking:  # a second request waits for the first one's answer
+            if getattr(home, name) is not _UNKNOWN:
+                return
+            found = find_crossing_faces(mesh)
+            with self.lock:
+                # Meanwhile old steps may have been dropped, and "the oldest
+                # model" become another one. Keep the answer only for its own.
+                for step in self.steps:
+                    if step.mesh is mesh:
+                        step.crossing = found
+                if self.base is mesh:
+                    self.base_crossing = found
+                if self.original is mesh:
+                    self.original_crossing = found
 
     def history(self) -> dict:
         return {

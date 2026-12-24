@@ -14,6 +14,8 @@ import math
 import numpy as np
 import trimesh
 
+from .words import plain
+
 AXES = {"x": 0, "y": 1, "z": 2}
 # Maps each axis to the model's z (a turn of the axes, so nothing is mirrored)
 # and back: slices are always taken across z.
@@ -319,7 +321,7 @@ def cut(mesh: trimesh.Trimesh, plan: dict[int, list[float]], pins: bool = True, 
 
 def _pins_text(pin_count: int, pin_mm: float, clearance_mm: float) -> str:
     return (f", with {pin_count} pin holes and {pin_count} pins to print "
-            f"(pins {pin_mm:.4g} mm, holes {pin_mm + clearance_mm:.4g} mm, {clearance_mm:.4g} mm of play)")
+            f"(pins {plain(pin_mm, 4)} mm, holes {plain(pin_mm + clearance_mm, 4)} mm, {plain(clearance_mm, 4)} mm of play)")
 
 
 def cut_in_two(mesh: trimesh.Trimesh, axis: str, position: float, pins: bool, pin_mm: float,
@@ -327,9 +329,9 @@ def cut_in_two(mesh: trimesh.Trimesh, axis: str, position: float, pins: bool, pi
     a = AXES[axis]
     low, high = mesh.bounds[0][a], mesh.bounds[1][a]
     if not low < position < high:
-        raise CutError(f"The cut must be inside the model: between {low:.4g} and {high:.4g} mm along {axis.upper()}.")
+        raise CutError(f"The cut must be inside the model: between {plain(low, 4)} and {plain(high, 4)} mm along {axis.upper()}.")
     result, parts, pin_count, joins = cut(mesh, {a: [position]}, pins, pin_mm, numbers, clearance_mm)
-    receipt = f"Cut into {parts} {'numbered ' if joins is not None else ''}parts along {axis.upper()} at {position:.4g} mm"
+    receipt = f"Cut into {parts} {'numbered ' if joins is not None else ''}parts along {axis.upper()} at {plain(position, 4)} mm"
     if pin_count:
         receipt += _pins_text(pin_count, pin_mm, clearance_mm)
     if joins:

@@ -70,7 +70,8 @@ $('panel-strip').addEventListener('click', () => openDrawer());
 
 // Sections fold away like rows in a settings column. Which ones are folded is remembered.
 const FOLD_KEY = 'meshright.folded';
-const folded = new Set(app.readStore(FOLD_KEY, []));
+// First visit: the two longest sections start folded, so the panel is short enough to take in.
+const folded = new Set(app.readStore(FOLD_KEY, ['sec-position', 'sec-edit']));
 function setFolded(section, fold) {
   section.classList.toggle('folded', fold);
   section.querySelector('.sec-toggle')?.setAttribute('aria-expanded', String(!fold));
@@ -92,7 +93,11 @@ for (const section of document.querySelectorAll('#panel-report section[id]')) {
 }
 
 // The bar at the foot of the panel: undo, redo and the main fix button.
-$('foot-fix').addEventListener('click', () => { if (app.docId && !app.busy) app.openCleanup(); });
+// Once nothing is left to fix, its place is taken by the export.
+$('foot-fix').addEventListener('click', () => {
+  if (!app.docId || app.busy) return;
+  if ($('foot-fix').dataset.done) app.exportAs('3mf'); else app.makePrintable();
+});
 for (const [foot, main] of [['foot-undo', 'undo'], ['foot-redo', 'redo']]) {
   $(foot).addEventListener('click', () => $(main).click());
   const copy = () => { $(foot).disabled = $(main).disabled; };
@@ -141,7 +146,7 @@ $('viewer').addEventListener('pointerdown', () => {
 // Each rail button presses an existing control, so tips, listeners and
 // keyboard handling in app.js stay as they are.
 const RAIL = {
-  fix: () => app.openCleanup(),
+  fix: () => app.makePrintable(),
   stand: () => app.openUp(),
   size: () => openDrawer('sec-size'),
   measure: () => $('measure-start').click(),
@@ -216,6 +221,11 @@ function button(label, run, { primary = false, title = '' } = {}) {
 function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
 
 function renderCard(state) {
+  const toFix = (state?.issues || []).filter((i) => app.FIX_CODES.has(i.code));
+  const fixed = !!state && !toFix.length && !state.issues.some((i) => i.code === 'off_bed');
+  $('foot-fix').dataset.done = fixed ? 'yes' : '';
+  $('foot-fix').textContent = fixed ? 'Export 3MF' : 'Make it printable';
+  $('foot-fix').title = fixed ? 'Save the model for your slicer' : 'Fixes what the check found in one press. Undo brings it all back.';
   if (!state || !isSimple()) { card.hidden = true; return; }
   card.hidden = false;
 
@@ -226,7 +236,6 @@ function renderCard(state) {
   $('card-score').textContent = state.score;
 
   const issues = new Map(state.issues.map((i) => [i.code, i]));
-  const toFix = state.issues.filter((i) => app.FIX_CODES.has(i.code));
   const stand = app.STAND_CODES.map((c) => issues.get(c)).find(Boolean);
   const tooBig = issues.get('too_big');
   // "Ready to print" next to "needs standing up" reads as a contradiction.
@@ -239,7 +248,7 @@ function renderCard(state) {
   const pos = state.history?.position || 0;
   const lastStep = state.history?.steps?.[pos - 1];
   if (lastSeen && lastSeen.doc === state.doc_id && lastSeen.sig === sig && toFix.length) {
-    if (pos === lastSeen.pos + 1 && /^Clean ?up/i.test(lastStep?.receipt || '')) stuck = true;
+    if (pos === lastSeen.pos + 1 && /^(Clean ?up|Made it printable|Nothing needed|Fixed what|Could not finish)/i.test(lastStep?.receipt || '')) stuck = true;
   } else {
     stuck = false;
   }
@@ -278,30 +287,33 @@ function renderCard(state) {
 
   if (toFix.length) {
     const blocked = toFix.some((i) => i.severity === 'error');
+    // Make Solid is no way out when the model is hollow on purpose.
+    const hollow = /filled the hollow inside/.test(lastStep?.receipt || '');
     if (stuck) {
       const p = document.createElement('p');
       p.className = 'fine';
       p.textContent = thickFix
-        ? 'Clean up ran, but the same problems are still there. This is an open surface with no back, so there is no hole to fill. Give it thickness adds a back and makes it solid.'
-        : 'Clean up ran, but the same problems are still there. This file may be a loose pile of triangles rather than one surface. Make Solid rebuilds the surface from scratch, which usually works.';
+        ? 'That ran, but the same problems are still there. This is an open surface with no back, so there is no hole to fill. Give it thickness adds a back and makes it solid.'
+        : 'That ran, but the same problems are still there. This file may be a loose pile of triangles rather than one surface. Make Solid rebuilds the surface from scratch, which usually works.';
+      if (hollow) p.textContent = 'Some triangles still cut through the surface. Many slicers print it fine as it is. Make Solid clears them, but it also fills the hollow inside.';
       body.append(p);
       if (!thickFix) {
         body.append(button('Make Solid', () => app.runAction('make_solid', {}), {
-          primary: true,
+          primary: !hollow,
           title: 'Rebuilds the whole surface as one closed shell. Fine detail may soften a little.',
         }));
       }
     }
+    body.append(button('Make it printable', () => app.makePrintable(), {
+      primary: !stuck,
+      title: 'Takes off the scan table if there is one, removes stray bits, closes the holes and puts the model on the bed. Undo brings it all back.',
+    }));
     if (thickFix) {
       body.append(button(thickFix.label, () => app.runAction(thickFix.action, thickFix.params), {
-        primary: true,
+        primary: stuck,
         title: 'Adds a back behind the open surface so the slicer sees a solid. You can change the thickness under Edit, Give it thickness.',
       }));
     }
-    body.append(button('Make it printable', () => app.openCleanup(), {
-      primary: !stuck && !thickFix,
-      title: 'Shows the plan first: which holes get filled, which bits get removed. Nothing changes until you press Clean up.',
-    }));
     body.append(button('One at a time', () => { stepper = { skipped: new Set() }; renderCard(app.lastState); }, {
       title: 'Go through each problem in turn, with its own fix and a Skip button',
     }));
@@ -359,9 +371,9 @@ function renderStepper(body, toFix) {
   if (!todo.length) {
     const p = document.createElement('p');
     p.className = 'fine';
-    p.textContent = 'You skipped the rest. Clean up can still fix them all at once.';
+    p.textContent = 'You skipped the rest. Make it printable can still fix them all at once.';
     body.append(p);
-    body.append(button('Make it printable', () => app.openCleanup(), { primary: true }));
+    body.append(button('Make it printable', () => app.makePrintable(), { primary: true }));
     body.append(button('Back', () => { stepper = null; renderCard(app.lastState); }));
     return;
   }
@@ -495,7 +507,7 @@ const cube = (() => {
     return null;
   }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(72, 72, false);
+  renderer.setSize(84, 84, false);
   renderer.setClearColor(0x000000, 0);
 
   const scene = new THREE.Scene();
@@ -506,7 +518,7 @@ const cube = (() => {
   const colours = () => {
     const cs = getComputedStyle(document.body);
     return {
-      face: cs.getPropertyValue('--surface-solid').trim() || '#fff',
+      face: cs.getPropertyValue('--cube-face').trim() || '#fff',
       text: cs.getPropertyValue('--text').trim() || '#000',
       edge: cs.getPropertyValue('--secondary').trim() || '#888',
       hot: cs.getPropertyValue('--accent').trim() || '#0071e3',
@@ -514,19 +526,19 @@ const cube = (() => {
   };
 
   function faceTexture(label, c, turn = 0) {
-    const size = 128;
+    const size = 256;
     const cv = document.createElement('canvas');
     cv.width = size; cv.height = size;
     const ctx = cv.getContext('2d');
     ctx.fillStyle = c.face;
     ctx.fillRect(0, 0, size, size);
     ctx.fillStyle = c.text;
-    ctx.font = `600 ${label.length > 5 ? 26 : 30}px -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`;
+    ctx.font = `600 ${label.length > 5 ? 66 : 76}px -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.translate(size / 2, size / 2);
     ctx.rotate(turn);
-    ctx.fillText(label, 0, 2);
+    ctx.fillText(label, 0, 4);
     const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
@@ -541,7 +553,7 @@ const cube = (() => {
   function build() {
     const c = colours();
     for (const m of materials) { m.map?.dispose(); m.dispose(); }
-    materials = FACES.map((f) => new THREE.MeshLambertMaterial({ map: faceTexture(f.label, c, f.turn) }));
+    materials = FACES.map((f) => new THREE.MeshBasicMaterial({ map: faceTexture(f.label, c, f.turn) }));
     box.material = materials;
     if (edges) { scene.remove(edges); edges.geometry.dispose(); edges.material.dispose(); }
     edges = new THREE.LineSegments(new THREE.EdgesGeometry(box.geometry), new THREE.LineBasicMaterial({ color: new THREE.Color(c.edge), transparent: true, opacity: 0.8 }));
@@ -559,7 +571,7 @@ const cube = (() => {
     lastQ.copy(app.camera.quaternion);
     dirScratch.copy(app.camera.position).sub(app.controls.target);
     if (dirScratch.lengthSq() < 1e-12) dirScratch.set(1, 0.75, 1);
-    dirScratch.normalize().multiplyScalar(3.2);
+    dirScratch.normalize().multiplyScalar(3.8);
     cam.position.copy(dirScratch);
     cam.quaternion.copy(app.camera.quaternion);
     renderer.render(scene, cam);
@@ -747,10 +759,11 @@ const GUIDE = [
     ['The score', 'A number out of 100 for how ready the model is to print. Green over 90 means print it. Orange means it will print but could be better. Red means your slicer will likely refuse it or print it wrong. Every fix moves the score, so you can see what helped.', 'Bottom card in Simple mode, top of the panel in Advanced.'],
     ['Simple and Advanced', 'Simple shows one card with the next thing to do and a short tool rail. Advanced docks the full panel beside the model with every tool, every number and the history. Switch at the top right at any time; your choice is remembered. Both modes work on the same model.', 'Top right of the header.'],
     ['Try it on a sample', 'With nothing open, the start screen offers a few sample models with typical faults. Open one to see what the check finds and what a fix looks like before you trust it with your own scan.', 'Start screen.'],
-    ['Nothing changes by itself', 'Opening a file only checks it. Every fix shows you what it will do first, and every change can be undone with Ctrl+Z or from the History list.', ''],
+    ['Nothing changes by itself', 'Opening a file only checks it. Every step says what it did, and every change can be undone with Ctrl+Z or from the History list.', ''],
   ]],
   ['Fixing', [
-    ['Make it printable (Clean up)', 'Fills holes, deletes stray bits, turns inside-out triangles the right way and trims models with far too many triangles. You see the plan as a list of ticked steps first; untick any step you do not want. Four presets: Quick print (fewest triangles), Balanced, Keep all detail (resin) and Flexible (TPU, stricter walls).', 'Simple: the card or Fix on the rail. Advanced: Clean up in the checklist.'],
+    ['Make it printable', 'Does everything in one press: takes off the scan table if there is one, deletes stray bits, closes the holes with patches that follow the surface, repairs the rest and puts the model on the bed. If it is still broken after that, it is rebuilt as one solid. A line at the bottom says what was done, and Undo brings it all back.', 'Simple: the card or Fix on the rail. Advanced: the bottom of the panel.'],
+    ['Clean up', 'The same repair with choices. You see the plan as a list of ticked steps first; untick any step you do not want. Four presets: Quick print (fewest triangles), Balanced, Keep all detail (resin) and Flexible (TPU, stricter walls).', 'Advanced: Clean up in the checklist.'],
     ['One at a time', 'Goes through each problem in turn with its own fix and a Skip button, for when you want to see what each fix does. Problems with no single fix point you to Clean up.', 'Simple mode card, next to Make it printable.'],
     ['Make Solid', 'Rebuilds the whole model as one sealed solid, like dipping it in wax. Use it when Clean up cannot close every hole, or a scan is a mess of overlapping surfaces. Details finer than about 0.2 mm soften a little.', 'Bottom of the Clean up sheet, or Edit in the panel.'],
     ['Give it thickness', 'For a scan that is only a surface, such as a face mask or a relief, with no back and no inside. Adds a back behind the surface so the slicer sees a solid. 2 mm suits most filament prints; use at least twice your nozzle size.', 'Edit section of the panel.'],
@@ -798,7 +811,7 @@ const GUIDE = [
   ]],
   ['When something goes wrong', [
     ['The file will not open', 'Check it is one of the listed formats. A zip or a slicer project file (.3mf from a slicer usually opens; .gcode never will). Very big files can take a few minutes; press Cancel if the computer slows down and try Quick print on a smaller version. If a good file still refuses, press Report a problem on the message and tick the box to include the file, so we can see why.', ''],
-    ['Clean up did not fix it', 'Some scans are too broken to patch hole by hole. Try Make Solid, which rebuilds the whole model. For a surface with no inside, use Give it thickness first.', ''],
+    ['It is still broken', 'Some scans are too broken to patch hole by hole. Try Make Solid, which rebuilds the whole model. For a surface with no inside, use Give it thickness first.', ''],
     ['The model looks wrong after a fix', 'Press Ctrl+Z. Turn on Show what changed under History to see exactly what moved. Then try a gentler preset, or fix one thing at a time.', ''],
     ['Report a problem', 'Press Report a problem at the bottom right of the model, in Help under About, or on the message when a file will not open. MeshRight gathers the last error messages, the steps you took, the version and your browser into a small report file in your Downloads folder and opens an email to support@steamvibe.com. Your model is only included if you tick the box.', 'Bottom right of the model, or Help then About.'],
     ['Ask AI', 'Optional. Connect an AI service you already use, or one that runs on this computer such as Ollama or LM Studio, and ask in your own words: will this print, what is wrong, make it 15 cm tall. It sees the check report, never the model, and only suggests steps; nothing happens until you press Apply.', 'Ask AI at the top of the window.'],

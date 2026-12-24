@@ -173,22 +173,21 @@ def lay_flat_on_points(mesh: trimesh.Trimesh, points) -> trimesh.Trimesh:
 
 def cut_flat_bottom(mesh: trimesh.Trimesh, cut_mm: float) -> trimesh.Trimesh:
     """Slice ``cut_mm`` off the bottom and seal the cut with a flat face."""
-    import manifold3d
+    from .cut import CutError, _to_manifold, _to_mesh
 
-    solid = manifold3d.Manifold(manifold3d.Mesh(
-        vert_properties=np.asarray(mesh.vertices, dtype=np.float32),
-        tri_verts=np.asarray(mesh.faces, dtype=np.uint32),
-    ))
-    if solid.status() != manifold3d.Error.NoError:
-        raise ValueError("The model must be closed before it can be cut. Run Clean up first.")
+    try:
+        solid = _to_manifold(mesh)
+    except CutError:
+        raise ValueError("The model must be closed before it can be cut. Press Make it printable first.") from None
     height = float(mesh.bounds[0][2]) + cut_mm
     kept = solid.trim_by_plane((0.0, 0.0, 1.0), height)
-    result = kept.to_mesh()
-    out = trimesh.Trimesh(np.asarray(result.vert_properties)[:, :3], np.asarray(result.tri_verts), process=True)
+    out = _to_mesh(kept)
     if len(out.faces) == 0:
         raise ValueError("That cut would remove the whole model.")
     from . import colour
+    from .repair import smooth_over_cut
 
+    out = smooth_over_cut(mesh, out)
     if colour.has(mesh):
         colour.transfer(mesh, out)  # before it moves down onto the bed
     return place_on_bed(out)
@@ -217,6 +216,9 @@ def add_flat_base(mesh: trimesh.Trimesh, depth_mm: float) -> trimesh.Trimesh:
     # break the closed surface.
     result = trimesh.Trimesh(np.asarray(joined.vert_properties)[:, :3], np.asarray(joined.tri_verts), process=False)
     from . import colour
+    from .repair import smooth_over_cut
+
+    result = smooth_over_cut(mesh, result)
 
     if colour.has(mesh):
         colour.transfer(mesh, result)  # before it moves onto the bed

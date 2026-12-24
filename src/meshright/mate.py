@@ -14,6 +14,7 @@ import trimesh
 from scipy.spatial import cKDTree
 
 from . import merge
+from .words import plain
 
 SAMPLE_POINTS = 12000
 OPPOSED = -0.5  # normals must point at least this far against each other
@@ -85,7 +86,7 @@ def join_piece(base: trimesh.Trimesh, piece: trimesh.Trimesh, name: str, added_p
         keep = [p for p in parts if abs(p.volume) >= CRUMB_SHARE * largest]
         result = trimesh.util.concatenate(keep)
     result.metadata["seam"] = {"points": _seam_points(result, base, moved), "radius": radius}
-    return result, f"Joined {name} back on and sealed the seam (break surfaces matched to within {gap:.2g} mm)"
+    return result, f"Joined {name} back on and sealed the seam (break surfaces matched to within {plain(gap, 2)} mm)"
 
 
 SEAM_POINTS = 4000  # enough to trace the join; more only costs memory

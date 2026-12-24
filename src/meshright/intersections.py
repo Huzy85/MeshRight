@@ -12,77 +12,149 @@ normal neighbours, not faults.
 
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
 # Compare pairs in batches so memory stays flat on big scans.
 BATCH = 500_000
-# Give up (and say so) rather than grind through pathological meshes.
+# Give up (and say so) rather than grind through pathological meshes. A clean
+# scan needs roughly 40 comparisons per triangle, however big it is.
 MAX_PAIRS = 60_000_000
-EPS = 1e-9
+MAX_PAIRS_PER_TRIANGLE = 200
+# Most places in the grid to keep track of at once: about 60 bytes each.
+MAX_ENTRIES = 30_000_000
+WORKERS = min(4, os.cpu_count() or 1)
 
 
 class TooComplex(RuntimeError):
     """The mesh has too many overlapping candidates to check in reasonable time."""
 
 
-def _candidate_pairs(triangles: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _apart(ta: np.ndarray, tb: np.ndarray) -> np.ndarray:
+    """Pairs where triangle b lies wholly on one side of triangle a's plane, so they cannot cross.
+    Only a clear gap counts; anything close is left for the exact test."""
+    normal = np.cross(ta[:, 1] - ta[:, 0], ta[:, 2] - ta[:, 0])
+    side = np.einsum("nij,nj->ni", tb - ta[:, :1], normal)
+    reach = np.abs(tb - ta[:, :1]).max(axis=(1, 2)) * np.abs(normal).max(axis=1)
+    gap = (1e-9 * reach)[:, None]
+    return (side > gap).all(axis=1) | (side < -gap).all(axis=1)
+
+
+def _candidate_pairs(triangles: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Pairs close enough to cross: their boxes overlap, they share no corner
+    number, and neither lies wholly on one side of the other."""
     lo = triangles.min(axis=1)
     hi = triangles.max(axis=1)
     sizes = (hi - lo).max(axis=1)
     span = float(np.ptp(np.vstack([lo, hi]), axis=0).max()) or 1.0
-    cell = max(float(np.mean(sizes)) * 2.0, 1e-9 * span)
+    # Twice the usual triangle suits an even mesh. Where a few big triangles
+    # sit among many tiny ones, that packs the tiny ones thousands to a cell,
+    # so smaller cells are tried as well.
+    usual = float(np.mean(sizes)) * 2.0
+    for share in (1.0, 0.4, 0.15):
+        try:
+            return _pairs_in_cells(triangles, faces, lo, hi, span, max(usual * share, 1e-9 * span))
+        except TooComplex:
+            continue
+    return _pairs_by_size(triangles, faces, lo, hi, sizes, span)
+
+
+def _pairs_by_size(triangles, faces, lo, hi, sizes, span) -> tuple[np.ndarray, np.ndarray]:
+    """For a mesh with triangles of very different sizes: a grid for each size,
+    in which triangles of that size are compared with each other and with all
+    the smaller ones."""
+    cell = max(2.0 * float(np.quantile(sizes, 0.01)), 1e-7 * span)
+    level = np.ceil(np.log(np.maximum(sizes / cell, 1.0)) / np.log(4.0)).astype(np.int64)
+    first, second = [], []
+    for k in np.unique(level):
+        own, smaller = np.flatnonzero(level == k), np.flatnonzero(level < k)
+        rows = np.concatenate([own, smaller])
+        a, b = _pairs_in_cells(triangles[rows], faces[rows], lo[rows], hi[rows], span, cell * 4.0**k, len(own))
+        first.append(rows[a])
+        second.append(rows[b])
+    a, b = np.concatenate(first), np.concatenate(second)
+    return np.minimum(a, b), np.maximum(a, b)
+
+
+def _pairs_in_cells(triangles, faces, lo, hi, span, cell, own=None) -> tuple[np.ndarray, np.ndarray]:
+    """With ``own``, only pairs with at least one of the first ``own`` triangles."""
     eps = 1e-9 * span
+    limit = max(MAX_PAIRS, MAX_PAIRS_PER_TRIANGLE * len(triangles))
 
     origin = lo.min(axis=0)
     first = np.floor((lo - origin) / cell).astype(np.int64)
     last = np.floor((hi - origin) / cell).astype(np.int64)
     span = last - first + 1
     counts = span.prod(axis=1)
-    if counts.sum() > 4 * MAX_PAIRS:
+    if counts.sum(dtype=np.float64) > max(MAX_ENTRIES, 8 * len(triangles)):
         raise TooComplex()
 
     # Every (triangle, cell) combination the triangle's box touches.
-    owner = np.repeat(np.arange(len(triangles)), counts)
+    first, span = first.astype(np.int32), span.astype(np.int32)
+    owner = np.repeat(np.arange(len(triangles), dtype=np.int32), counts)
     local = np.arange(counts.sum()) - np.repeat(np.cumsum(counts) - counts, counts)
     sy, sz = span[owner, 1], span[owner, 2]
-    cx = first[owner, 0] + local // (sy * sz)
-    cy = first[owner, 1] + (local // sz) % sy
-    cz = first[owner, 2] + local % sz
+    cx = first[owner, 0] + (local // (sy.astype(np.int64) * sz)).astype(np.int32)
+    cy = first[owner, 1] + ((local // sz) % sy).astype(np.int32)
+    cz = first[owner, 2] + (local % sz).astype(np.int32)
     base = np.int64(max(last.max() + 2, 2))
-    keys = (cx * base + cy) * base + cz
+    keys = (cx.astype(np.int64) * base + cy) * base + cz
+    del local, sy, sz
 
     order = np.argsort(keys, kind="stable")
     keys, owner = keys[order], owner[order]
     cells = np.stack([cx, cy, cz], axis=1)[order]
+    del cx, cy, cz, order
     starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
     group_size = np.diff(np.r_[starts, len(keys)])
     rank = np.arange(len(keys)) - np.repeat(starts, group_size)
     partners = np.repeat(group_size, group_size) - rank - 1
-    total = int(partners.sum())
-    if total > MAX_PAIRS:
+    if own is not None:
+        partners[owner >= own] = 0  # they come after the others in every cell: the sort keeps the order
+    running = np.cumsum(partners)
+    total = int(running[-1])
+    if total > limit:
         raise TooComplex()
 
-    found_a, found_b = [], []
-    positions = np.repeat(np.arange(len(keys)), partners)
-    offsets = np.arange(total) - np.repeat(np.cumsum(partners) - partners, partners)
-    for start in range(0, total, 4 * BATCH):
-        left = positions[start:start + 4 * BATCH]
-        right = left + 1 + offsets[start:start + 4 * BATCH]
+    def compare(start: int) -> np.ndarray:
+        # Pair numbers start..stop, worked out here so that only one batch is
+        # held in memory: entry `left` is compared with each later one in its cell.
+        number = np.arange(start, min(start + BATCH, total))
+        left = np.searchsorted(running, number, side="right")
+        right = left + 1 + number - (running[left] - partners[left])
         a, b = owner[left], owner[right]
-        # Boxes must overlap, and each pair is kept only in the one cell that
-        # holds the corner of the overlap, so no pair is counted twice.
         overlap_lo = np.maximum(lo[a], lo[b])
-        overlap = np.all(overlap_lo <= np.minimum(hi[a], hi[b]) + eps, axis=1)
+        keep = np.flatnonzero(np.all(overlap_lo <= np.minimum(hi[a], hi[b]) + eps, axis=1) & (a != b))
+        a, b, left, overlap_lo = a[keep], b[keep], left[keep], overlap_lo[keep]
+        fa, fb = faces[a], faces[b]
+        neighbours = np.zeros(len(a), dtype=bool)
+        for i in range(3):
+            for j in range(3):
+                neighbours |= fa[:, i] == fb[:, j]
+        # Each pair is kept only in the one cell that holds the corner of the
+        # overlap, so no pair is counted twice.
         home = np.floor((overlap_lo - origin) / cell).astype(np.int64)
-        keep = overlap & np.all(home == cells[left], axis=1) & (a != b)
-        found_a.append(a[keep])
-        found_b.append(b[keep])
-    if not found_a:  # no two triangles share a cell, so nothing can cross
+        keep = ~neighbours & np.all(home == cells[left], axis=1)
+        a, b = a[keep], b[keep]
+        keep = ~_apart(triangles[a], triangles[b])
+        a, b = a[keep], b[keep]
+        keep = ~_apart(triangles[b], triangles[a])
+        a, b = a[keep], b[keep]
+        return np.stack([np.minimum(a, b), np.maximum(a, b)], axis=1)
+
+    if total == 0:  # no two triangles share a cell, so nothing can cross
         empty = np.zeros(0, dtype=np.int64)
         return empty, empty
-    a = np.concatenate(found_a)
-    b = np.concatenate(found_b)
-    return np.minimum(a, b), np.maximum(a, b)
+    batches = range(0, total, BATCH)
+    try:
+        with ThreadPoolExecutor(WORKERS) as pool:
+            parts = list(pool.map(compare, batches)) if len(batches) > 1 else [compare(0)]
+    except RuntimeError:  # the computer is out of threads: slower, same answer
+        parts = [compare(start) for start in batches]
+    found = np.concatenate(parts)
+    return found[:, 0], found[:, 1]
 
 
 def _edge_hits(tri_edges: np.ndarray, tri: np.ndarray) -> np.ndarray:
@@ -138,8 +210,14 @@ def crossing_pairs(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
     if len(faces) < 2:
         return np.zeros((0, 2), dtype=np.int64)
     triangles = np.asarray(vertices, dtype=np.float64)[faces]
-    a, b = _candidate_pairs(triangles)
-    corners = _shared_corners(np.asarray(vertices, dtype=np.float64), faces)
+    faces = np.asarray(faces)
+    a, b = _candidate_pairs(triangles, faces)
+    if len(a) == 0:
+        return np.zeros((0, 2), dtype=np.int64)
+    # Only the corners still in play need the slower search for doubled points.
+    corners = np.zeros_like(faces)
+    left = np.unique(np.concatenate([a, b]))
+    corners[left] = _shared_corners(np.asarray(vertices, dtype=np.float64), faces[left])
 
     found = []
     for start in range(0, len(a), BATCH):

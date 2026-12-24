@@ -135,12 +135,17 @@ def _printer():
     return printer if chosen else None
 
 
-def _state(doc_id: str, doc: Document) -> dict:
+def _state(doc_id: str, doc: Document, full: bool = False) -> dict:
     """Everything the viewer needs after opening a file or changing it.
     Runs in a worker thread; the mesh, its checks and the history are read
-    together so they always match."""
+    together so they always match. On a big scan the slowest check is left for
+    a second call with ``full``; until then ``checking`` is true."""
+    from .analysis import LATER
+
+    if full:
+        doc.finish_crossing()
     with doc.lock:
-        mesh, crossing, history = doc.mesh, doc.crossing(), doc.history()
+        mesh, crossing, history = doc.mesh, doc.crossing_so_far(), doc.history()
     from .colour import has as has_colour
 
     return {
@@ -148,6 +153,7 @@ def _state(doc_id: str, doc: Document) -> dict:
         "name": doc.name,
         "history": history,
         "has_colour": has_colour(mesh),
+        "checking": isinstance(crossing, str) and crossing == LATER,
         **analyze(mesh, crossing=crossing, printer=_printer()).to_dict(),
     }
 
@@ -318,10 +324,11 @@ def close_doc(doc_id: str) -> dict:
 
 
 @app.get("/api/doc/{doc_id}/state")
-async def doc_state(doc_id: str) -> dict:
-    """Check the current model again, for example after the printer changed."""
+async def doc_state(doc_id: str, full: bool = False) -> dict:
+    """Check the current model again, for example after the printer changed.
+    ``full`` waits for the check that is put off on big scans."""
     doc = _get(doc_id)
-    return await run_in_threadpool(_state, doc_id, doc)
+    return await run_in_threadpool(_state, doc_id, doc, full)
 
 
 _batches: OrderedDict[str, bytes] = OrderedDict()
@@ -410,6 +417,38 @@ async def open_file(file: UploadFile) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+@app.post("/api/doc/{doc_id}/cad-file")
+async def cad_file(doc_id: str) -> dict:
+    """What a CAD file of this model is drawn from, and how well that matches.
+    Works on a copy: the open model is not changed."""
+    from . import cad
+    from . import cad_file as maker
+
+    doc = _get(doc_id)
+    job = progress.Job("cad_file", "Preparing the CAD file")
+
+    def work():
+        with doc.lock:
+            with _lock:
+                _jobs[doc_id] = job
+            try:
+                with progress.running(job):
+                    found = maker.make(_real(doc.mesh))
+                    progress.check()
+            finally:
+                with _lock:
+                    if _jobs.get(doc_id) is job:
+                        del _jobs[doc_id]
+        return {**found, "filename": f"{_stem(doc.name)}-meshright.step"}
+
+    try:
+        return await run_in_threadpool(work)
+    except (cad.CadError, ActionError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except progress.Cancelled:
+        raise HTTPException(status_code=409, detail="Cancelled. Your model is unchanged.") from None
 
 
 @app.post("/api/doc/{doc_id}/action")
@@ -550,7 +589,7 @@ async def ask_assistant(doc_id: str, payload: dict = Body(...)) -> dict:
 
     def work():
         with doc.lock:
-            mesh, crossing = doc.mesh, doc.crossing()
+            mesh, crossing = doc.mesh, doc.crossing_so_far()
             done = [s.receipt for s in doc.steps[: doc.position]]
         printer = _printer()
         report = analyze(mesh, crossing=crossing, printer=printer).to_dict()
@@ -573,7 +612,9 @@ async def cleanup_plan(doc_id: str, preset: str = "balanced") -> dict:
 
     def work():
         with doc.lock:
-            mesh, crossing = doc.mesh, doc.crossing()
+            mesh, crossing = doc.mesh, doc.crossing_so_far()
+        if isinstance(crossing, str):
+            crossing = None  # not known yet: the plan says it will be checked
         return plan_cleanup(mesh, crossing=crossing, preset=preset).to_dict()
 
     return await run_in_threadpool(work)
@@ -614,7 +655,7 @@ async def added_scan_mesh(scan_id: str) -> Response:
         raise HTTPException(status_code=404, detail="That scan is no longer open. Please add it again.")
     mesh = entry[1]
     if len(mesh.faces) > DISPLAY_MAX_TRIANGLES:
-        mesh = await run_in_threadpool(reduce_detail, mesh, DISPLAY_MAX_TRIANGLES)
+        mesh = await run_in_threadpool(reduce_detail, mesh, DISPLAY_MAX_TRIANGLES, heal=False)
     return Response(content=mesh.export(file_type="stl"), media_type="model/stl")
 
 
@@ -758,7 +799,7 @@ def _display_entry(doc_id: str, doc: Document) -> dict:
         cached = _display_cache.get(doc_id)
     if cached is not None and cached["source"] is mesh:
         return cached
-    shown = mesh if len(mesh.faces) <= DISPLAY_MAX_TRIANGLES else reduce_detail(mesh, DISPLAY_MAX_TRIANGLES)
+    shown = mesh if len(mesh.faces) <= DISPLAY_MAX_TRIANGLES else reduce_detail(mesh, DISPLAY_MAX_TRIANGLES, heal=False)
     if shown is not mesh:
         from .colour import carry
 
@@ -856,8 +897,14 @@ async def export(doc_id: str, format: str = "stl") -> Response:
         mesh = _real(doc.snapshot())
         import numpy as np
 
+        from . import repair
+
         if not np.isfinite(mesh.vertices).all() or np.abs(mesh.vertices).max(initial=0) > 3e38:
             raise ValueError("The model is too far from the centre or too big to save. Use Put on bed or Set size first.")
+        plain_file = fmt == "stl" or (fmt == "ply" and mesh.visual.kind is None)
+        if plain_file and mesh.is_watertight and not repair._survives_stl(mesh):
+            # Corners closer together than the file can tell apart would leave a slit.
+            mesh = repair._stl_safe(mesh) or mesh
         data = mesh.export(file_type=fmt)
         return data.encode("utf-8") if isinstance(data, str) else data
 
@@ -933,6 +980,35 @@ async def holes(doc_id: str) -> dict:
             for ring in repair.boundary_loops(mesh)
         ]
         return sorted(found, key=lambda h: h["width_mm"])
+
+    return {"holes": await run_in_threadpool(work)}
+
+
+@app.get("/api/doc/{doc_id}/hole-rims")
+async def hole_rims(doc_id: str) -> dict:
+    """The rim of every hole, to draw on the model and click. ``keep`` says it
+    looks meant to be open: a round bore, or the edge of an open model."""
+    import numpy as np
+
+    from . import repair
+
+    doc = _get(doc_id)
+
+    def work():
+        mesh = _real(doc.snapshot())
+        points = np.asarray(mesh.vertices, dtype=np.float64)
+        loops = {min(ring): ring for ring in repair.boundary_loops(mesh)}
+        out = []
+        for hole, rim in zip(*repair.hole_rims(mesh)):
+            ring = loops.get(hole.corner)
+            is_round = ring is not None and len(ring) == hole.edges and repair.is_round_hole(points[np.asarray(ring)])
+            out.append({
+                "at": points[hole.corner].tolist(),
+                "width_mm": hole.across_mm,
+                "keep": is_round or not hole.fill,
+                "rim": np.round(points[rim].reshape(-1), 4).tolist(),
+            })
+        return out
 
     return {"holes": await run_in_threadpool(work)}
 

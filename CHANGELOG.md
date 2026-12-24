@@ -1,5 +1,54 @@
 # Changes
 
+## Unreleased
+
+- **Make it printable does the whole job.** One press takes off the scan table, deletes stray bits, closes the holes, repairs the surface and puts the model on the bed. If the model is still broken it is rebuilt as one solid. One Undo brings everything back. The plan with its ticks and presets is still there, as Clean up in Advanced mode.
+- **Holes close with a smooth patch.** The patch carries on the curve of the surface around it, and nothing outside the hole moves. An end that was cut straight gets a flat lid.
+- **Fill holes works on the model.** Every hole gets a ring. Amber ones will be filled, blue ones stay open, and a click switches one.
+- **No question before you start.** The printer is asked for once the model is fixed.
+- **Save as STEP.** A new line in the Export menu turns a scan of a simple part into a real CAD file. MeshRight closes, squares up and redraws the part on a copy, checks it against your scan and writes the file, so there is nothing to set and your model does not change. If one area does not match, it asks before saving. If the shape is too curved for CAD, it says so. It works offline.
+- **Save as STEP tells you what it guessed.** If a wide gap in the scan had to be closed, or the table was taken off, it says so and asks you to look before saving. A very small part is held to a much finer match.
+- **Big scans.** Tested on real scans from 291,000 to 5.2 million triangles. The model shows first and the slowest check finishes in the background, so no check is skipped for size. Holes are mended using only the surface around them, so the rest of the scan stays exactly as it was.
+- **Holes that touch at a corner now close.** They used to leave a tangled edge behind.
+- **"The surface moved" is measured exactly.** The old figure included the spacing of its own measuring points, so it could read 0.4 mm when nothing had moved.
+- **No full marks for a skipped check.** If a check could not be done, the score and the verdict say so.
+- **CAD check and Rebuild as a clean part take a raw scan.** They close and square up a copy first. Before, a tilted scan was called an organic shape.
+- **A repair never costs you an arm.** On a badly tangled figure the crossing repair could drop a limb. Now the outline has to stay put, or the model is rebuilt another way.
+- **Even out triangles cannot fill the memory.** Long thin triangles used to be cut into millions of pieces.
+- Heavy smoothing keeps the size of a model with few triangles.
+- **A hollow model stays hollow.** Turning wrong-way triangles outwards used to turn the inside wall as well, which filled the hollow.
+- **One question about the table.** When the bottom of a scan is a wide flat sheet, Make it printable asks if it is the table. A hat with a brim can say no.
+- **Taking the table off keeps the height and the holes.** The cut stays clear of the table, and the walls are then carried back down to it. A hole right through the part stays a hole.
+- **Even out triangles keeps thin walls apart.** The two sides of a thin wall could be taken for one. A thin tube now comes out closed, with its material.
+- A model with some triangles facing the wrong way is no longer called ready to print.
+- **Make it printable owns up.** If a tangle can only be removed by filling a hollow model solid, it leaves the hollow alone and says so.
+- **Holes through a part survive.** A part scanned without its underside gets one flat lid, with the holes through it left open. Tiny folds in a noisy scan are smoothed open, where cutting them out could close a hole.
+- **A mug or vase with a broken rim stays open.** A ragged or partly missing rim is cut level and closed as a wall, where the opening used to be sealed over. A part with a rounded bottom edge and no base gets a flat base.
+- **Much less memory on uneven models.** A model with a few huge triangles and thousands of tiny ones could use over 10 GB. The same models now need about 1 GB.
+- **A saved STL or PLY stays closed.** Corners too close together for the file to tell apart could leave a slit, so a model that scored 100 opened again with a fault.
+- **Make Solid always ends closed.** On a very fuzzy scan it could leave a few single triangles missing. It is also about twice as quick there.
+- Repair a wound, Smooth scan and Scan to print no longer open a closed model whose walls touch.
+- **Even out triangles keeps the size.** An open model could come out shorter. On a surface too tangled to even out it now says so, where it used to run without end.
+- **No thickness, no pass.** A model whose front and back lie on top of each other is no longer called ready to print, and keeping the overlap of two parts that only touch is refused.
+- Removing the scan table no longer fails on some very large models.
+- A finished model no longer shows a thin red line along its sharp edges.
+- **Save as STEP notices lost detail.** On a big plate, a step or engraving that did not make it into the CAD file is now pointed out.
+- **Undo is on the screen on a phone**, messages show in full, and Fill holes no longer opens behind the tools.
+- Adding a back to an open sheet leaves its round holes open and says which gaps it filled.
+- Make Solid says when it fills a hollow inside.
+- Thin rings, frames and brackets beside a model are no longer taken for bits of table.
+- Filling one of several holes of the same size fills that one.
+- Cutting or adding a flat base leaves no sliver triangles behind.
+- Even out triangles at a very high count takes seconds, where it could run for many minutes.
+- Closing very wide holes is about twice as quick, and Cancel works during it.
+- Half a file gets a plain message instead of a general error.
+- Very large sizes are written in full instead of in the 3.3e+05 style.
+- **The scan table is spotted.** When a scan still has the table it stood on, MeshRight says so and takes it off. Before, it offered to thicken the scan, which made the table thicker and then called the result ready to print.
+- **The model stays in view.** In Simple mode the model is centred in the space above the card, and tips no longer sit on top of it. The card no longer overlaps the size and triangle count.
+- **Shorter tools panel.** Scan repair is split into five groups that open when you need them. On a first visit Position and Edit start folded.
+- **Tidier on a phone.** The buttons at the top no longer overlap, tips keep clear of the tools, and a wide model fits the screen.
+- **The view cube is readable** in dark mode.
+
 ## 0.6.0
 
 - **New look.** Dark graphite with an amber accent. Light mode follows your system setting. Same buttons in the same places. Every text colour passes the 4.5:1 contrast check, and every control shows an amber focus ring.

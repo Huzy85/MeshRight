@@ -18,8 +18,9 @@ import time
 from dataclasses import dataclass, field
 
 
-class Cancelled(Exception):
-    """The user cancelled the running step."""
+class Cancelled(BaseException):
+    """The user cancelled the running step. Not an Exception, so that code
+    with a second way to do something does not take it for a failure."""
 
 
 @dataclass
