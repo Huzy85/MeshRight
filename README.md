@@ -122,7 +122,8 @@ slicer does (keys 0 to 6 too).
   MeshRight groups the scan's colours into 2 to 8 print colours and paints
   every triangle, so Bambu Studio, OrcaSlicer and PrusaSlicer open it ready
   to print. You only match each colour to a filament.
-- Export STL, 3MF, OBJ or PLY, or **open it straight in** Bambu Studio,
+- Export STL, 3MF, OBJ or PLY (simple parts also as STEP, for CAD), or
+  **open it straight in** Bambu Studio,
   OrcaSlicer, PrusaSlicer, UltiMaker Cura or Creality Print.
 - Save a project (.meshright) to carry on later.
 
@@ -135,7 +136,7 @@ slicer does (keys 0 to 6 too).
   [Ask AI](#ask-ai).
 - Works with AI apps: `meshright mcp` offers the checks, Clean up and every
   action to Claude Desktop, Claude Code, Cursor and other MCP apps (see Use).
-- Sample models, a searchable help guide of 45 topics, a tooltip on every
+- Sample models, a searchable help guide of 46 topics, a tooltip on every
   control, and keyboard shortcuts (press **?**).
 - **Your work survives a crash**: after every step the open model is saved in
   the settings folder (the newest 10 are kept), so you can reopen it.
