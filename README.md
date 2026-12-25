@@ -42,9 +42,10 @@ happens on your own computer.
 
 No settings to learn, no account, and your files never leave your computer.
 
-**Want to make something new?** [MakeRight](https://meshright.xyz) is our free
-website for making your own printable parts, such as boxes, brackets, signs and
-cookie cutters. It works in your browser, with no account and no uploads.
+**Want to make something new?** Our free website,
+[meshright.xyz](https://meshright.xyz), lets you design your own printable
+parts, such as boxes, brackets, signs and cookie cutters. It works in your
+browser, with no account and no uploads.
 
 **Simple or Advanced.** A switch at the top picks how much you see, and it is
 remembered between visits. *Simple* shows one card with the score, one line
